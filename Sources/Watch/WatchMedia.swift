@@ -84,3 +84,54 @@ final class OneShotLocation: NSObject, CLLocationManagerDelegate {
         finish(nil)
     }
 }
+
+extension WatchMedia {
+    /// Chiều ngang (mét) của khung 320 điểm ở mức thu phóng kiểu Google/OSM.
+    static func spanMeters(zoom: Int, latitude: Double) -> Double {
+        40_075_016 * cos(latitude * .pi / 180) * 320 / (256 * pow(2, Double(zoom)))
+    }
+}
+
+/// Bản đồ gốc của Google qua Maps Static API (khóa do người dùng nhập, lưu trong Keychain).
+enum GoogleMaps {
+    static let keyAccount = "google.mapsKey"
+
+    struct Failure: LocalizedError {
+        let text: String
+        var errorDescription: String? { text }
+    }
+
+    static func staticMap(center: CLLocationCoordinate2D, zoom: Int) async throws -> Data? {
+        guard let key = Keychain.get(keyAccount), !key.isEmpty else {
+            throw Failure(text: "Chưa có khóa Google Maps. Bấm bánh răng ở góc trên để nhập khóa Maps Static API, hoặc chọn Apple Maps.")
+        }
+        let ll = String(format: "%.6f,%.6f", center.latitude, center.longitude)
+        var c = URLComponents(string: "https://maps.googleapis.com/maps/api/staticmap")!
+        c.queryItems = [
+            .init(name: "center", value: ll),
+            .init(name: "zoom", value: String(zoom)),
+            .init(name: "size", value: "320x240"),
+            .init(name: "scale", value: "1"),
+            .init(name: "maptype", value: "roadmap"),
+            .init(name: "format", value: "jpg"),
+            .init(name: "language", value: "vi"),
+            .init(name: "markers", value: "color:red|\(ll)"),
+            .init(name: "key", value: key)
+        ]
+        var req = URLRequest(url: c.url!)
+        req.timeoutInterval = 20
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let type = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
+        guard status == 200, type.hasPrefix("image") else {
+            let body = String(data: data.prefix(300), encoding: .utf8) ?? ""
+            if status == 403 || body.contains("API key") || body.contains("billing") {
+                throw Failure(text: "Google từ chối khóa: kiểm tra đã bật Maps Static API và thanh toán cho dự án. (\(status))")
+            }
+            throw Failure(text: "Google Maps lỗi \(status).")
+        }
+        // Google trả JPEG 320x240, nén lại cho chắc dưới 60 KB.
+        if data.count <= 60 * 1024 { return data }
+        return UIImage(data: data).flatMap { WatchMedia.screenJPEG(from: $0, fill: true) }
+    }
+}

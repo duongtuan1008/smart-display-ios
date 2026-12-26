@@ -1,42 +1,76 @@
+import CoreLocation
 import PhotosUI
 import SwiftUI
 
-/// Tab "Đồng hồ": gửi ảnh, bản đồ, thông báo và câu trả lời Gemini sang đồng hồ ESP32-S3 qua Bluetooth.
+/// Màn hình điều khiển đồng hồ SmartWatch ESP32-S3 qua Bluetooth: ảnh, bản đồ, lời nhắn, Gemini.
 struct WatchView: View {
     @StateObject private var ble = WatchBLE()
     @State private var showPicker = false
     @State private var image: UIImage?
     @State private var fill = false
     @State private var saveToCard = false
-    @State private var mapSpan = 1000.0
+    @State private var zoom = 15
+    @State private var provider = MapProvider.google
+    @State private var mapPreview: UIImage?
+    @State private var mapBusy = false
     @State private var noteTitle = ""
     @State private var noteBody = ""
     @State private var question = ""
+    @State private var lastQuestion = ""
     @State private var answer = ""
     @State private var asking = false
     @State private var geminiKey = ""
     @State private var geminiModel = ""
+    @State private var mapsKey = ""
+    @State private var showSettings = false
     @State private var status: String?
     @State private var locator = OneShotLocation()
 
+    /// Chạy app với tham số -demo để chụp ảnh giao diện khi chưa có đồng hồ.
+    private let demo = ProcessInfo.processInfo.arguments.contains("-demo")
+    private var connected: Bool { demo || ble.state == .connected }
+    private let demoPage = Int(ProcessInfo.processInfo.environment["DEMO_PAGE"] ?? "") ?? 0
+
     var body: some View {
         NavigationView {
-            Form {
-                connectionSection
-                if ble.state == .connected {
-                    photoSection
-                    mapSection
-                    noteSection
+            ScrollView {
+                VStack(spacing: 16) {
+                    header
+                    if demoPage == 1 {
+                        mapCard
+                        geminiCard
+                    } else {
+                        if !connected { devicesCard }
+                        actionGrid
+                        photoCard
+                        mapCard
+                        noteCard
+                        geminiCard
+                    }
+                    Text("SmartWatch · Bluetooth, đồng hồ không cần WiFi")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .padding(.vertical, 8)
                 }
-                geminiSection
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
             }
+            .background(Color.backdrop.ignoresSafeArea())
             .navigationTitle("Đồng hồ")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape.fill") }
+                }
+            }
             .overlay(alignment: .top) {
                 if let p = ble.progress {
-                    ProgressView(value: p) { Text("Đang gửi ảnh \(Int(p * 100))%") }
-                        .padding(12)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal, 24)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Đang gửi \(Int(p * 100))%").font(.subheadline.bold())
+                        ProgressView(value: p).tint(.accentCyan)
+                    }
+                    .padding(14)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 24)
                 }
             }
             .alert("Đồng hồ", isPresented: Binding(get: { ble.message != nil || status != nil },
@@ -45,12 +79,16 @@ struct WatchView: View {
             } message: {
                 Text(ble.message ?? status ?? "")
             }
+            .sheet(isPresented: $showPicker) {
+                ImagePicker { picked in image = picked ?? image }
+            }
+            .sheet(isPresented: $showSettings) { settingsSheet }
             .onAppear {
                 geminiKey = Keychain.get(Gemini.keyAccount) ?? ""
                 geminiModel = UserDefaults.standard.string(forKey: Gemini.modelKey) ?? ""
-            }
-            .sheet(isPresented: $showPicker) {
-                ImagePicker { picked in image = picked ?? image }
+                mapsKey = Keychain.get(GoogleMaps.keyAccount) ?? ""
+                if mapsKey.isEmpty && !demo { provider = .apple }
+                if demo { loadDemo() }
             }
             .onChange(of: ble.pendingQuestion) { q in
                 guard let q, !asking else { return }
@@ -67,107 +105,216 @@ struct WatchView: View {
         .navigationViewStyle(.stack)
     }
 
-    // MARK: các mục
+    // MARK: đầu trang
 
-    private var connectionSection: some View {
-        Section {
-            switch ble.state {
-            case .off:
-                Text("Bật Bluetooth trên iPhone và cho phép app dùng Bluetooth.").foregroundStyle(.secondary)
-            case .connected:
-                HStack { Text("Đã nối"); Spacer(); Text(ble.watchName).foregroundColor(.secondary) }
-                Button("Ngắt kết nối", role: .destructive) { ble.disconnect() }
-            case .connecting:
-                HStack { ProgressView(); Text("Đang nối \(ble.watchName)...") }
-            case .idle, .scanning:
-                Button(ble.state == .scanning ? "Đang tìm..." : "Tìm đồng hồ") { ble.scan() }
-                    .disabled(ble.state == .scanning)
-                ForEach(ble.found, id: \.identifier) { p in
-                    Button(p.name ?? "SmartWatch") { ble.connect(p) }
+    private var header: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16).fill(Color.black)
+                RoundedRectangle(cornerRadius: 16).stroke(Color.accentCyan.opacity(0.6), lineWidth: 2)
+                VStack(spacing: 2) {
+                    Text(Date(), style: .time).font(.system(size: 14, weight: .bold, design: .rounded))
+                    Image(systemName: "applewatch").font(.caption2).foregroundColor(.accentCyan)
+                }
+                .foregroundColor(.white)
+            }
+            .frame(width: 64, height: 64)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(connected ? (demo ? "SmartWatch-1EA6" : ble.watchName) : "SmartWatch S3")
+                    .font(.title3.bold())
+                HStack(spacing: 6) {
+                    Circle().fill(statusColor).frame(width: 8, height: 8)
+                    Text(statusText).font(.subheadline).foregroundColor(.secondary)
                 }
             }
-        } header: {
-            Text("Đồng hồ SmartWatch S3")
-        } footer: {
-            Text("Trên đồng hồ mở app Bluetooth để đồng hồ hiện lên trong danh sách. Lần sau app tự nối lại.")
+            Spacer()
+            if connected {
+                Button { ble.disconnect() } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title2).foregroundColor(.secondary)
+                }
+            } else {
+                Button { ble.scan() } label: {
+                    Text(ble.state == .scanning ? "Đang tìm" : "Tìm")
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Color.accentCyan, in: Capsule())
+                        .foregroundColor(.black)
+                }
+                .disabled(ble.state == .scanning || ble.state == .off)
+            }
+        }
+        .padding(16)
+        .background(
+            LinearGradient(colors: [Color.accentCyan.opacity(0.28), Color.panel],
+                           startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 22)
+        )
+    }
+
+    private var statusColor: Color {
+        if connected { return .green }
+        switch ble.state {
+        case .off: return .red
+        case .scanning, .connecting: return .orange
+        default: return .gray
         }
     }
 
-    private var photoSection: some View {
-        Section("Gửi ảnh lên màn hình") {
-            Button { showPicker = true } label: { Label("Chọn ảnh", systemImage: "photo") }
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: fill ? .fill : .fit)
-                    .frame(width: 240, height: 180)
-                    .background(Color.black)
-                    .clipped()
-                    .frame(maxWidth: .infinity)
-                Toggle("Lấp đầy màn hình (cắt bớt viền)", isOn: $fill)
-                Toggle("Lưu vào thẻ nhớ của đồng hồ", isOn: $saveToCard)
-                Button("Gửi ảnh") {
+    private var statusText: String {
+        if connected { return "Đã nối Bluetooth" }
+        switch ble.state {
+        case .off: return "Bluetooth iPhone đang tắt"
+        case .scanning: return "Đang tìm đồng hồ..."
+        case .connecting: return "Đang nối..."
+        default: return "Chưa nối"
+        }
+    }
+
+    private var devicesCard: some View {
+        Card(title: "Đồng hồ tìm thấy", symbol: "dot.radiowaves.left.and.right", tint: .accentCyan) {
+            if ble.found.isEmpty {
+                Text("Trên đồng hồ mở app Bluetooth, rồi bấm Tìm. Lần sau app tự nối lại.")
+                    .font(.subheadline).foregroundColor(.secondary)
+            }
+            ForEach(ble.found, id: \.identifier) { p in
+                Button { ble.connect(p) } label: {
+                    HStack {
+                        Image(systemName: "applewatch").foregroundColor(.accentCyan)
+                        Text(p.name ?? "SmartWatch").foregroundColor(.white)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
+        }
+    }
+
+    private var actionGrid: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            QuickTile(title: "Gửi ảnh", symbol: "photo.fill", color: .pink) { showPicker = true }
+            QuickTile(title: "Bản đồ quanh tôi", symbol: "map.fill", color: .green) { Task { await sendMap() } }
+            QuickTile(title: "Gửi vị trí", symbol: "location.fill", color: .blue) { Task { await sendLocation(quiet: false) } }
+            QuickTile(title: "Hỏi Gemini", symbol: "sparkles", color: .purple) { Task { await ask(question) } }
+        }
+        .disabled(!connected || ble.busy)
+        .opacity(connected ? 1 : 0.45)
+    }
+
+    // MARK: thẻ chức năng
+
+    private var photoCard: some View {
+        Card(title: "Ảnh lên màn hình", symbol: "photo.on.rectangle.angled", tint: .pink) {
+            ScreenPreview(image: image, fill: fill, placeholder: "Chọn ảnh để xem trước trên màn 320×240")
+                .onTapGesture { showPicker = true }
+            Toggle("Lấp đầy màn hình", isOn: $fill)
+            Toggle("Lưu vào thẻ nhớ đồng hồ", isOn: $saveToCard)
+            HStack(spacing: 10) {
+                SecondaryButton(title: "Chọn ảnh", symbol: "photo") { showPicker = true }
+                PrimaryButton(title: "Gửi ảnh", symbol: "paperplane.fill") {
                     Task {
-                        guard let jpeg = WatchMedia.screenJPEG(from: image, fill: fill) else { status = "Không xử lý được ảnh."; return }
+                        guard let image, let jpeg = WatchMedia.screenJPEG(from: image, fill: fill) else {
+                            status = "Chọn một ảnh trước."
+                            return
+                        }
                         if await ble.sendImage(jpeg, save: saveToCard) { status = "Đã gửi ảnh (\(jpeg.count / 1024) KB)." }
                     }
                 }
-                .disabled(ble.busy)
+                .disabled(image == nil || !connected || ble.busy)
             }
         }
     }
 
-    private var mapSection: some View {
-        Section {
-            Picker("Vùng bản đồ", selection: $mapSpan) {
-                Text("500 m").tag(500.0)
-                Text("1 km").tag(1000.0)
-                Text("3 km").tag(3000.0)
-                Text("10 km").tag(10000.0)
+    private var mapCard: some View {
+        Card(title: "Bản đồ", symbol: "map.fill", tint: .green) {
+            Picker("Nguồn", selection: $provider) {
+                ForEach(MapProvider.allCases) { Text($0.title).tag($0) }
             }
-            Button("Gửi bản đồ quanh tôi") { Task { await sendMap() } }.disabled(ble.busy)
-            Button("Chỉ gửi vị trí (app Bản đồ trên đồng hồ tự tải)") { Task { await sendLocation(quiet: false) } }
-        } header: {
-            Text("Bản đồ")
-        } footer: {
-            Text("iPhone chụp bản đồ Apple Maps rồi gửi ảnh qua Bluetooth, nên đồng hồ không cần WiFi.")
+            .pickerStyle(.segmented)
+            if provider == .google && mapsKey.isEmpty && !demo {
+                Label("Cần khóa Google Maps Static API (nút bánh răng ở góc trên).", systemImage: "key.fill")
+                    .font(.footnote).foregroundColor(.orange)
+            }
+            ScreenPreview(image: mapPreview, fill: true, placeholder: "Bấm Xem trước để tải bản đồ quanh bạn")
+                .overlay { if mapBusy { ProgressView() } }
+            Stepper("Thu phóng: \(zoom)", value: $zoom, in: 10...19)
+                .font(.subheadline)
+            HStack(spacing: 10) {
+                SecondaryButton(title: "Xem trước", symbol: "eye") { Task { _ = await buildMap() } }
+                PrimaryButton(title: "Gửi bản đồ", symbol: "paperplane.fill") { Task { await sendMap() } }
+                    .disabled(!connected || ble.busy || mapBusy)
+            }
         }
     }
 
-    private var noteSection: some View {
-        Section("Gửi lời nhắn") {
-            TextField("Tiêu đề", text: $noteTitle)
-            TextField("Nội dung", text: $noteBody)
-            Button("Gửi lên đồng hồ") {
+    private var noteCard: some View {
+        Card(title: "Lời nhắn", symbol: "text.bubble.fill", tint: .orange) {
+            TextField("Tiêu đề", text: $noteTitle).textFieldStyle(.roundedBorder)
+            TextField("Nội dung", text: $noteBody).textFieldStyle(.roundedBorder)
+            PrimaryButton(title: "Gửi lên đồng hồ", symbol: "paperplane.fill") {
                 Task { if await ble.sendNote(title: noteTitle, body: noteBody) { status = "Đã gửi lời nhắn." } }
             }
-            .disabled(noteBody.isEmpty && noteTitle.isEmpty)
+            .disabled(!connected || (noteBody.isEmpty && noteTitle.isEmpty))
         }
     }
 
-    private var geminiSection: some View {
-        Section {
-            TextField("Hỏi Gemini...", text: $question)
-            Button(asking ? "Đang hỏi..." : "Hỏi và hiện lên đồng hồ") { Task { await ask(question) } }
+    private var geminiCard: some View {
+        Card(title: "Gemini", symbol: "sparkles", tint: .purple) {
+            if !lastQuestion.isEmpty {
+                Bubble(text: lastQuestion, mine: true)
+            }
+            if asking {
+                HStack { ProgressView(); Text("Gemini đang trả lời...").foregroundColor(.secondary) }
+            } else if !answer.isEmpty {
+                Bubble(text: answer, mine: false)
+            }
+            HStack {
+                TextField("Hỏi Gemini...", text: $question).textFieldStyle(.roundedBorder)
+                Button { Task { await ask(question) } } label: {
+                    Image(systemName: "arrow.up.circle.fill").font(.title)
+                }
                 .disabled(asking || question.trimmingCharacters(in: .whitespaces).isEmpty)
-            if !answer.isEmpty { Text(answer).font(.callout) }
-            DisclosureGroup("Khóa API Gemini") {
-                SecureField("Dán khóa từ aistudio.google.com", text: $geminiKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("Model (mặc định \(Gemini.defaultModel))", text: $geminiModel)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("Lưu") {
-                    Keychain.set(Gemini.keyAccount, geminiKey.trimmingCharacters(in: .whitespacesAndNewlines))
-                    UserDefaults.standard.set(geminiModel.trimmingCharacters(in: .whitespaces), forKey: Gemini.modelKey)
-                    status = geminiKey.isEmpty ? "Đã xóa khóa Gemini." : "Đã lưu khóa Gemini trong Keychain của iPhone."
+            }
+            Text("Câu hỏi gõ trên đồng hồ cũng được iPhone trả lời và gửi về đồng hồ.")
+                .font(.footnote).foregroundColor(.secondary)
+        }
+    }
+
+    private var settingsSheet: some View {
+        NavigationView {
+            Form {
+                Section {
+                    SecureField("Khóa Google Maps Static API", text: $mapsKey)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                } header: {
+                    Text("Google Maps")
+                } footer: {
+                    Text("Tạo khóa ở console.cloud.google.com và bật Maps Static API. Google yêu cầu tài khoản có bật thanh toán; mức miễn phí hằng tháng đủ cho dùng cá nhân. Khóa chỉ lưu trong Keychain của iPhone.")
+                }
+                Section {
+                    SecureField("Khóa Gemini (aistudio.google.com)", text: $geminiKey)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                    TextField("Model (mặc định \(Gemini.defaultModel))", text: $geminiModel)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                } header: {
+                    Text("Gemini")
                 }
             }
-        } header: {
-            Text("Gemini")
-        } footer: {
-            Text("Câu hỏi gõ trên đồng hồ cũng được iPhone hỏi Gemini và gửi câu trả lời về, khi đồng hồ đang nối Bluetooth.")
+            .navigationTitle("Cài đặt")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") {
+                        Keychain.set(GoogleMaps.keyAccount, mapsKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                        Keychain.set(Gemini.keyAccount, geminiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                        UserDefaults.standard.set(geminiModel.trimmingCharacters(in: .whitespaces), forKey: Gemini.modelKey)
+                        if !mapsKey.isEmpty { provider = .google }
+                        showSettings = false
+                    }
+                }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { showSettings = false }
+                }
+            }
         }
     }
 
@@ -177,6 +324,8 @@ struct WatchView: View {
         let q = q.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         asking = true
+        lastQuestion = q
+        question = ""
         defer { asking = false }
         do {
             let text = try await Gemini.ask(q)
@@ -201,18 +350,211 @@ struct WatchView: View {
         }
     }
 
-    private func sendMap() async {
+    /// Tải bản đồ 320x240 quanh vị trí hiện tại, trả về JPEG và vị trí.
+    private func buildMap() async -> MapShot? {
         guard let loc = await locator.current() else {
             status = "Chưa lấy được vị trí. Cho phép app dùng Vị trí trong Cài đặt iPhone."
-            return
+            return nil
         }
+        mapBusy = true
+        defer { mapBusy = false }
         do {
-            guard let jpeg = try await WatchMedia.mapSnapshot(center: loc.coordinate, spanMeters: mapSpan) else { return }
-            _ = await ble.sendLocation(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
-                                       accuracy: loc.horizontalAccuracy)
-            if await ble.sendImage(jpeg, save: false) { status = "Đã gửi bản đồ." }
+            let jpeg: Data?
+            switch provider {
+            case .google:
+                jpeg = try await GoogleMaps.staticMap(center: loc.coordinate, zoom: zoom)
+            case .apple:
+                jpeg = try await WatchMedia.mapSnapshot(
+                    center: loc.coordinate,
+                    spanMeters: WatchMedia.spanMeters(zoom: zoom, latitude: loc.coordinate.latitude))
+            }
+            guard let jpeg, let img = UIImage(data: jpeg) else { status = "Không tạo được bản đồ."; return nil }
+            mapPreview = img
+            return MapShot(jpeg: jpeg, location: loc)
         } catch {
-            status = "Không tạo được bản đồ: \(error.localizedDescription)"
+            status = error.localizedDescription
+            return nil
+        }
+    }
+
+    private func sendMap() async {
+        guard let shot = await buildMap() else { return }
+        _ = await ble.sendLocation(lat: shot.location.coordinate.latitude, lon: shot.location.coordinate.longitude,
+                                   accuracy: shot.location.horizontalAccuracy)
+        if await ble.sendImage(shot.jpeg, save: false) { status = "Đã gửi bản đồ \(provider.title)." }
+    }
+
+    private func loadDemo() {
+        let size = CGSize(width: 320, height: 240)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let colors = [UIColor.systemTeal.cgColor, UIColor.systemIndigo.cgColor] as CFArray
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: nil) {
+                ctx.cgContext.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: 240), options: [])
+            }
+            UIColor.systemYellow.setFill()
+            ctx.cgContext.fillEllipse(in: CGRect(x: 230, y: 40, width: 44, height: 44))
+            UIColor(red: 0.1, green: 0.3, blue: 0.2, alpha: 1).setFill()
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: 0, y: 240)); path.addLine(to: CGPoint(x: 110, y: 110))
+            path.addLine(to: CGPoint(x: 190, y: 190)); path.addLine(to: CGPoint(x: 250, y: 140))
+            path.addLine(to: CGPoint(x: 320, y: 240)); path.close(); path.fill()
+        }
+        lastQuestion = "Chiều nay ở TP.HCM có mưa không?"
+        answer = "Chiều nay TP.HCM có thể mưa rào lúc 16–18 giờ, nhiệt độ khoảng 31°C. Bạn nên mang ô."
+        noteTitle = "Nhắc việc"
+        noteBody = "Họp lúc 9 giờ sáng mai"
+        if demoPage == 1 {
+            provider = .apple
+            Task {
+                let hcm = CLLocationCoordinate2D(latitude: 10.7769, longitude: 106.7009)
+                if let d = try? await WatchMedia.mapSnapshot(center: hcm, spanMeters: WatchMedia.spanMeters(zoom: 15, latitude: hcm.latitude)) {
+                    mapPreview = UIImage(data: d)
+                }
+            }
+        }
+    }
+}
+
+struct MapShot {
+    let jpeg: Data
+    let location: CLLocation
+}
+
+enum MapProvider: String, CaseIterable, Identifiable {
+    case google, apple
+    var id: String { rawValue }
+    var title: String { self == .google ? "Google Maps" : "Apple Maps" }
+}
+
+// MARK: thành phần giao diện
+
+struct Card<Content: View>: View {
+    var title: String
+    var symbol: String
+    var tint: Color
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.subheadline.bold())
+                    .foregroundColor(.white)
+                    .frame(width: 30, height: 30)
+                    .background(tint, in: RoundedRectangle(cornerRadius: 8))
+                Text(title).font(.headline)
+            }
+            content
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.panel, in: RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+struct QuickTile: View {
+    var title: String
+    var symbol: String
+    var color: Color
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.title3)
+                    .foregroundColor(.white)
+                    .frame(width: 40, height: 40)
+                    .background(color, in: Circle())
+                Text(title).font(.subheadline.bold()).foregroundColor(.white)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.panel, in: RoundedRectangle(cornerRadius: 18))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct ScreenPreview: View {
+    var image: UIImage?
+    var fill: Bool
+    var placeholder: String
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: fill ? .fill : .fit)
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "rectangle.dashed").font(.largeTitle).foregroundColor(.secondary)
+                    Text(placeholder).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
+                }
+                .padding()
+            }
+        }
+        .aspectRatio(4.0 / 3.0, contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.12), lineWidth: 1))
+    }
+}
+
+struct PrimaryButton: View {
+    var title: String
+    var symbol: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.bold())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Color.accentCyan, in: RoundedRectangle(cornerRadius: 12))
+                .foregroundColor(.black)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct SecondaryButton: View {
+    var title: String
+    var symbol: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.bold())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                .foregroundColor(.white)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct Bubble: View {
+    var text: String
+    var mine: Bool
+
+    var body: some View {
+        HStack {
+            if mine { Spacer(minLength: 40) }
+            Text(text)
+                .font(.callout)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(mine ? Color.accentCyan.opacity(0.9) : Color.white.opacity(0.1),
+                            in: RoundedRectangle(cornerRadius: 16))
+                .foregroundColor(mine ? .black : .white)
+            if !mine { Spacer(minLength: 40) }
         }
     }
 }
