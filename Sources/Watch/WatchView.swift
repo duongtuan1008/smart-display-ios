@@ -5,6 +5,8 @@ import SwiftUI
 /// Màn hình điều khiển đồng hồ SmartWatch ESP32-S3 qua Bluetooth: ảnh, bản đồ, lời nhắn, Gemini.
 struct WatchView: View {
     @StateObject private var ble = WatchBLE()
+    @StateObject private var nav = Navigator()
+    @State private var navQuery = ""
     @State private var showPicker = false
     @State private var image: UIImage?
     @State private var fill = false
@@ -37,11 +39,12 @@ struct WatchView: View {
                 VStack(spacing: 16) {
                     header
                     if demoPage == 1 {
+                        navCard
                         mapCard
-                        geminiCard
                     } else {
                         if !connected { devicesCard }
                         actionGrid
+                        navCard
                         photoCard
                         mapCard
                         noteCard
@@ -88,7 +91,13 @@ struct WatchView: View {
                 geminiModel = UserDefaults.standard.string(forKey: Gemini.modelKey) ?? ""
                 mapsKey = Keychain.get(GoogleMaps.keyAccount) ?? ""
                 if mapsKey.isEmpty && !demo { provider = .apple }
+                nav.ble = ble
                 if demo { loadDemo() }
+            }
+            .alert("Chỉ đường", isPresented: Binding(get: { nav.message != nil }, set: { if !$0 { nav.message = nil } })) {
+                Button("Đóng", role: .cancel) {}
+            } message: {
+                Text(nav.message ?? "")
             }
             .onChange(of: ble.pendingQuestion) { q in
                 guard let q, !asking else { return }
@@ -194,7 +203,9 @@ struct WatchView: View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
             QuickTile(title: "Gửi ảnh", symbol: "photo.fill", color: .pink) { showPicker = true }
             QuickTile(title: "Bản đồ quanh tôi", symbol: "map.fill", color: .green) { Task { await sendMap() } }
-            QuickTile(title: "Gửi vị trí", symbol: "location.fill", color: .blue) { Task { await sendLocation(quiet: false) } }
+            QuickTile(title: "Chỉ đường", symbol: "arrow.triangle.turn.up.right.diamond.fill", color: .blue) {
+                Task { await nav.search(UIPasteboard.general.string ?? "") }
+            }
             QuickTile(title: "Hỏi Gemini", symbol: "sparkles", color: .purple) { Task { await ask(question) } }
         }
         .disabled(!connected || ble.busy)
@@ -202,6 +213,77 @@ struct WatchView: View {
     }
 
     // MARK: thẻ chức năng
+
+    private var navCard: some View {
+        Card(title: "Chỉ đường", symbol: "arrow.triangle.turn.up.right.diamond.fill", tint: .blue) {
+            if nav.active || (demo && demoPage == 1) {
+                HStack(spacing: 14) {
+                    Image(systemName: TurnIcon.symbol(nav.active ? nav.turn : "right"))
+                        .font(.system(size: 34, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 64, height: 64)
+                        .background(Color.blue, in: RoundedRectangle(cornerRadius: 16))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(TurnIcon.distance(nav.active ? nav.distanceToTurn : 120)).font(.title.bold())
+                        Text(nav.active ? nav.instruction : "Rẽ phải vào Tràng Tiền").font(.subheadline)
+                    }
+                }
+                HStack {
+                    Label(TurnIcon.distance(nav.active ? nav.remaining : 2400), systemImage: "flag.checkered")
+                    Spacer()
+                    Label(TurnIcon.minutes(nav.active ? nav.eta : 540), systemImage: "clock")
+                }
+                .font(.subheadline).foregroundColor(.secondary)
+                Toggle("Gửi kèm ảnh bản đồ (đồng hồ chưa có bản đồ trên thẻ)", isOn: $nav.sendImages).font(.footnote)
+                SecondaryButton(title: "Kết thúc chỉ đường", symbol: "xmark") { Task { await nav.stop() } }
+            } else {
+                Picker("Phương tiện", selection: $nav.mode) {
+                    ForEach(Navigator.Mode.allCases) { Image(systemName: $0.symbol).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                HStack {
+                    TextField("Tìm điểm đến hoặc dán link Google Maps", text: $navQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { Task { await nav.search(navQuery) } }
+                    Button { Task { await nav.search(navQuery) } } label: {
+                        Image(systemName: "magnifyingglass.circle.fill").font(.title)
+                    }
+                }
+                Button {
+                    Task { await nav.usePlaceLink(UIPasteboard.general.string ?? "") }
+                } label: {
+                    Label("Dán link chia sẻ từ Google Maps", systemImage: "doc.on.clipboard")
+                        .font(.footnote)
+                }
+                ForEach(nav.results) { place in
+                    Button { Task { await nav.choose(place) } } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(place.name).foregroundColor(.white)
+                            if !place.detail.isEmpty { Text(place.detail).font(.caption).foregroundColor(.secondary) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                    }
+                }
+                if let d = nav.destination {
+                    ScreenPreview(image: nav.preview, fill: true, placeholder: nav.routing ? "Đang tìm đường..." : "Chưa có tuyến")
+                        .overlay { if nav.routing { ProgressView() } }
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(d.name).font(.subheadline.bold())
+                            Text("\(TurnIcon.distance(nav.remaining)) · \(TurnIcon.minutes(nav.eta))")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                    }
+                    PrimaryButton(title: "Bắt đầu chỉ đường trên đồng hồ", symbol: "location.north.line.fill") {
+                        Task { await nav.start() }
+                    }
+                    .disabled(!connected || nav.routing)
+                }
+            }
+        }
+    }
 
     private var photoCard: some View {
         Card(title: "Ảnh lên màn hình", symbol: "photo.on.rectangle.angled", tint: .pink) {
@@ -590,5 +672,30 @@ struct ImagePicker: UIViewControllerRepresentable {
                 DispatchQueue.main.async { self.done(img) }
             }
         }
+    }
+}
+
+/// Biểu tượng và chữ cho bảng chỉ đường.
+enum TurnIcon {
+    static func symbol(_ turn: String) -> String {
+        switch turn {
+        case "left": return "arrow.turn.up.left"
+        case "right": return "arrow.turn.up.right"
+        case "slight_left", "sharp_left": return "arrow.up.left"
+        case "slight_right", "sharp_right": return "arrow.up.right"
+        case "uturn": return "arrow.uturn.down"
+        case "roundabout": return "arrow.triangle.2.circlepath"
+        case "arrive": return "flag.checkered"
+        default: return "arrow.up"
+        }
+    }
+
+    static func distance(_ m: Double) -> String {
+        m >= 1000 ? String(format: "%.1f km", m / 1000) : "\(Int((m / 10).rounded()) * 10) m"
+    }
+
+    static func minutes(_ s: Double) -> String {
+        let m = Int((s / 60).rounded())
+        return m >= 60 ? "\(m / 60) giờ \(m % 60) phút" : "\(max(m, 1)) phút"
     }
 }

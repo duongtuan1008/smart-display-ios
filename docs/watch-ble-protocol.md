@@ -18,6 +18,14 @@ Tất cả số nhiều byte đều là little-endian.
 - `{"t":"note","title":"...","body":"..."}`: hiện thông báo trên đồng hồ.
 - `{"t":"ans","q":"...","text":"..."}`: câu trả lời Gemini để app Gemini trên đồng hồ hiển thị. Nếu text dài quá 480 byte thì chia thành nhiều lệnh. Thêm `"part":i,"last":true|false`, i bắt đầu từ 0.
 
+### Chỉ đường (kiểu Apple Watch)
+- `{"t":"route","i":0,"n":N,"p":"...","name":"Hồ Gươm","dlat":21.02,"dlon":105.85}`: tuyến đường dạng Google encoded polyline (5 chữ số), chia thành N phần. Đồng hồ ghép p theo i rồi giải mã. Chỉ phần i=0 có name, dlat và dlon. Tuyến tối đa 400 điểm và được gửi lại khi tính lại đường.
+- `{"t":"nav","lat":..,"lon":..,"hdg":90,"spd":25,"turn":"left","dist":120,"text":"Rẽ trái vào Tràng Tiền","street":"Tràng Tiền","remain":2400,"eta":540}`: gửi khoảng mỗi giây, và gửi ngay khi đổi chỗ rẽ. Đơn vị: hdg là độ (0 = Bắc), spd là km/h, dist và remain là mét, eta là giây.
+  - Giá trị turn: `straight`, `left`, `right`, `slight_left`, `slight_right`, `sharp_left`, `sharp_right`, `uturn`, `roundabout`, `depart`, `arrive`.
+  - Đồng hồ vẽ bản đồ nền từ thẻ nhớ (ô OSM z/x/y). Trên nền đó vẽ tuyến màu xanh, mũi tên vị trí xoay theo hdg, và một băng chỉ dẫn ở trên (mũi tên rẽ, khoảng cách, tên đường). Bản đồ cuộn theo vị trí.
+- `{"t":"nav_end"}`: kết thúc chỉ đường.
+- Nếu người dùng bật "Gửi kèm ảnh bản đồ", iPhone gửi thêm ảnh 320x240 có vẽ tuyến khoảng mỗi 8 giây, theo đường `img` như bình thường.
+
 ## DATA
 Mỗi lần ghi gồm: `offset` (uint32) + dữ liệu (tối đa MTU-3-4 byte).
 Đồng hồ ghi vào bộ đệm PSRAM tại offset, nên gói đến lệch thứ tự hay gửi lại đều được.
