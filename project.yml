@@ -27,5 +27,7 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSLocalNetworkUsageDescription: App cần truy cập mạng nội bộ để điều khiển màn hình Smart Display.
+        NSBluetoothAlwaysUsageDescription: App dùng Bluetooth để gửi ảnh, bản đồ và lời nhắn sang đồng hồ SmartWatch.
+        NSLocationWhenInUseUsageDescription: App dùng vị trí để gửi bản đồ quanh bạn sang đồng hồ.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

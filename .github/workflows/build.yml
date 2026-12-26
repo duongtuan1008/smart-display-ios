@@ -2,6 +2,7 @@ name: Build iPhone app
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,6 +11,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Tạo lại project Xcode từ project.yml
+        run: |
+          brew install xcodegen
+          xcodegen generate
       - name: Build (chưa ký)
         run: |
           xcodebuild -project SmartDisplay.xcodeproj -scheme SmartDisplay -configuration Release \

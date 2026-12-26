@@ -25,6 +25,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>App dùng Bluetooth để gửi ảnh, bản đồ và lời nhắn sang đồng hồ SmartWatch.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>App dùng vị trí để gửi bản đồ quanh bạn sang đồng hồ.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>App cần truy cập mạng nội bộ để điều khiển màn hình Smart Display.</string>
 	<key>UILaunchScreen</key>

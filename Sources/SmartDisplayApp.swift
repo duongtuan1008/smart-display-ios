@@ -29,6 +29,7 @@ struct RootView: View {
             HomeView().tabItem { Label("Màn hình", systemImage: "gauge.medium") }
             PhotosView().tabItem { Label("Ảnh nền", systemImage: "photo.on.rectangle") }
             GifView().tabItem { Label("GIF", systemImage: "sparkles") }
+            WatchView().tabItem { Label("Đồng hồ", systemImage: "applewatch") }
             SettingsView().tabItem { Label("Cài đặt", systemImage: "gearshape") }
         }
         .overlay(alignment: .top) {
