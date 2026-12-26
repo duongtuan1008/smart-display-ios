@@ -14,6 +14,7 @@
 		52BF895247A11EC168C46318 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C26BE5C9921CADD5272121C5 /* SettingsView.swift */; };
 		89FDD8BD71F8A996CD65AD1C /* DisplayAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B46DE5F3E99F230F6A56FCAB /* DisplayAPI.swift */; };
 		9A2CAFA5CA08C06D2BDC4F22 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8E9786368A8430CDB2B06C9A /* Assets.xcassets */; };
+		A6F4C7033FE2C60261894115 /* Compat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75ADCACEFD9D03668028B541 /* Compat.swift */; };
 		AA06E37DE9D44B43F83CA8D9 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C2A336BE3247676A11EE0C9 /* HomeView.swift */; };
 		B17F0551C2F8C5D7001B72D4 /* PhotosView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E56DFFA8653F6378F4972504 /* PhotosView.swift */; };
 /* End PBXBuildFile section */
@@ -22,6 +23,7 @@
 		0C2A336BE3247676A11EE0C9 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		284F9CBAACD09E94DFC9705E /* MediaTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaTools.swift; sourceTree = "<group>"; };
 		40CAAA62ABA0E5EFE35F19BD /* SmartDisplay.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SmartDisplay.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		75ADCACEFD9D03668028B541 /* Compat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Compat.swift; sourceTree = "<group>"; };
 		8E9786368A8430CDB2B06C9A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B46DE5F3E99F230F6A56FCAB /* DisplayAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayAPI.swift; sourceTree = "<group>"; };
 		BEC185ACA37514F2FAA0B92A /* DisplayStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayStore.swift; sourceTree = "<group>"; };
@@ -52,6 +54,7 @@
 		B85A98C3132F98BFEA7AF705 /* Sources */ = {
 			isa = PBXGroup;
 			children = (
+				75ADCACEFD9D03668028B541 /* Compat.swift */,
 				B46DE5F3E99F230F6A56FCAB /* DisplayAPI.swift */,
 				BEC185ACA37514F2FAA0B92A /* DisplayStore.swift */,
 				C8BA54C241BD708F4776A421 /* GifView.swift */,
@@ -130,6 +133,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A6F4C7033FE2C60261894115 /* Compat.swift in Sources */,
 				89FDD8BD71F8A996CD65AD1C /* DisplayAPI.swift in Sources */,
 				50DD8892B968FD8B67C573D3 /* DisplayStore.swift in Sources */,
 				4814472C7190E198AF81BE6B /* GifView.swift in Sources */,
@@ -150,13 +154,13 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.smartdisplay.remote;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -170,13 +174,13 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.smartdisplay.remote;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -235,7 +239,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -292,7 +296,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

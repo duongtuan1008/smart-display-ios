@@ -1,14 +1,13 @@
 import SwiftUI
 import UniformTypeIdentifiers
-import PhotosUI
 
 struct GifView: View {
     @EnvironmentObject private var store: DisplayStore
-    @State private var picked: PhotosPickerItem?
+    @State private var choosingPhoto = false
     @State private var choosingFile = false
 
     var body: some View {
-        NavigationStack {
+        Screen {
             ConnectedOnly {
                 Form {
                     Section {
@@ -29,9 +28,7 @@ struct GifView: View {
                         Text("GIF nằm ở góc phải trên của trang ảnh nền. App tự thu nhỏ GIF cho vừa mạch.")
                     }
                     Section {
-                        PhotosPicker(selection: $picked, matching: .images, preferredItemEncoding: .current) {
-                            Label("Chọn GIF từ thư viện ảnh", systemImage: "photo")
-                        }
+                        Button { choosingPhoto = true } label: { Label("Chọn GIF từ thư viện ảnh", systemImage: "photo") }
                         Button { choosingFile = true } label: { Label("Chọn GIF từ Tệp", systemImage: "folder") }
                         Button(role: .destructive) { Task { await store.resetGif() } } label: {
                             Label("Dùng lại GIF có sẵn", systemImage: "arrow.counterclockwise")
@@ -39,18 +36,18 @@ struct GifView: View {
                     }
                     .disabled(store.busy != nil)
                 }
-                .scrollContentBackground(.hidden)
+                .hidesListBackground()
                 .task { await store.loadGif() }
             }
             .background(Color.backdrop)
             .navigationTitle("GIF")
-            .onChange(of: picked) { item in
-                guard let item else { return }
-                picked = nil
-                Task {
-                    if let data = try? await item.loadTransferable(type: Data.self) { await send(data) }
-                    else { store.errorText = "Không đọc được file này." }
+            .sheet(isPresented: $choosingPhoto) {
+                LibraryPicker { data in
+                    Task {
+                        if let data { await send(data) } else { store.errorText = "Không đọc được file này." }
+                    }
                 }
+                .ignoresSafeArea()
             }
             .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.gif]) { result in
                 guard case .success(let url) = result else { return }

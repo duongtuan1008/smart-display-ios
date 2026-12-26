@@ -4,7 +4,7 @@ struct HomeView: View {
     @EnvironmentObject private var store: DisplayStore
 
     var body: some View {
-        NavigationStack {
+        Screen {
             ConnectedOnly {
                 ScrollView {
                     VStack(spacing: 18) {
@@ -17,9 +17,9 @@ struct HomeView: View {
 
                         HStack(spacing: 12) {
                             StatusTile(title: "Nhiệt độ", value: store.weather?.temperature.map { String(format: "%.1f°", $0) } ?? "--",
-                                       symbol: "thermometer.medium")
+                                       symbol: "thermometer")
                             StatusTile(title: "Độ ẩm", value: store.weather?.humidity.map { String(format: "%.0f%%", $0) } ?? "--",
-                                       symbol: "humidity")
+                                       symbol: "drop.fill")
                         }
                         StatusTile(title: "WiFi của mạch",
                                    value: store.wifi?.connected == true ? (store.wifi?.ssid ?? "") : "Chưa vào WiFi nhà",
@@ -32,6 +32,11 @@ struct HomeView: View {
             }
             .background(Color.backdrop)
             .navigationTitle("Smart Display")
+            .toolbar {
+                // iOS 15 không kéo xuống để làm mới được ở màn hình này.
+                Button { Task { await store.refresh() } } label: { Label("Làm mới", systemImage: "arrow.clockwise") }
+                    .disabled(store.connection != .connected)
+            }
         }
     }
 
