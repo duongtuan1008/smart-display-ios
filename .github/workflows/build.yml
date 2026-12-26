@@ -48,12 +48,12 @@ jobs:
           sleep 12
           xcrun simctl io "$UDID" screenshot SmartWatch-ui-1.png
           xcrun simctl terminate "$UDID" com.smartdisplay.watch
-          SIMCTL_CHILD_DEMO_PAGE=1 xcrun simctl launch "$UDID" com.smartdisplay.watch -demo
-          sleep 20
+          SIMCTL_CHILD_DEMO_PAGE=1 xcrun simctl launch --stdout=$PWD/app-out.txt --stderr=$PWD/app-err.txt "$UDID" com.smartdisplay.watch -demo
+          sleep 30
+          echo "--- stdout/stderr:"; cat app-out.txt app-err.txt 2>/dev/null | tail -40 || true
           xcrun simctl io "$UDID" screenshot SmartWatch-ui-2.png
           echo "--- tiến trình app:"; xcrun simctl spawn "$UDID" launchctl list | grep -i smartwatch || echo "app không chạy"
-          echo "--- crash:"; ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i smartwatch | head -3 || true
-          f=$(ls -t ~/Library/Logs/DiagnosticReports/*SmartWatch* 2>/dev/null | head -1); [ -n "$f" ] && head -c 6000 "$f" || true
+          echo "--- crash:"; f=$(find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs -iname '*SmartWatch*' 2>/dev/null | head -1); echo "$f"; [ -n "$f" ] && head -c 9000 "$f" || true
           echo "--- log:"; xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "SmartWatch"' 2>/dev/null | grep -iE "error|fault|crash|assert|fatal" | tail -40 || true
           ls -la SmartWatch-ui-*.png
       - uses: actions/upload-artifact@v4
