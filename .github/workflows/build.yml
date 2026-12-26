@@ -5,7 +5,7 @@ on:
   pull_request:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   ipa:
     runs-on: macos-15
@@ -27,3 +27,11 @@ jobs:
         with:
           name: SmartDisplay-ipa
           path: SmartDisplay.ipa
+      - name: Đăng .ipa lên bản phát hành thử (nhánh đồng hồ S3)
+        if: github.head_ref == 'watch-s3-bluetooth' || github.ref_name == 'watch-s3-bluetooth'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete watch-s3-latest --yes --cleanup-tag -R "$GITHUB_REPOSITORY" || true
+          gh release create watch-s3-latest SmartDisplay.ipa --prerelease --target "${{ github.event.pull_request.head.sha || github.sha }}" \
+            --title "SmartDisplay (đồng hồ S3) bản thử" --notes "Tự tạo từ nhánh watch-s3-bluetooth." -R "$GITHUB_REPOSITORY"
