@@ -4,7 +4,7 @@ import SwiftUI
 /// Tab "Đồng hồ": gửi ảnh, bản đồ, thông báo và câu trả lời Gemini sang đồng hồ ESP32-S3 qua Bluetooth.
 struct WatchView: View {
     @StateObject private var ble = WatchBLE()
-    @State private var picked: PhotosPickerItem?
+    @State private var showPicker = false
     @State private var image: UIImage?
     @State private var fill = false
     @State private var saveToCard = false
@@ -20,7 +20,7 @@ struct WatchView: View {
     @State private var locator = OneShotLocation()
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Form {
                 connectionSection
                 if ble.state == .connected {
@@ -30,8 +30,6 @@ struct WatchView: View {
                 }
                 geminiSection
             }
-            .scrollContentBackground(.hidden)
-            .background(Color.backdrop)
             .navigationTitle("Đồng hồ")
             .overlay(alignment: .top) {
                 if let p = ble.progress {
@@ -51,10 +49,8 @@ struct WatchView: View {
                 geminiKey = Keychain.get(Gemini.keyAccount) ?? ""
                 geminiModel = UserDefaults.standard.string(forKey: Gemini.modelKey) ?? ""
             }
-            .onChange(of: picked) { item in
-                Task {
-                    if let data = try? await item?.loadTransferable(type: Data.self) { image = UIImage(data: data) }
-                }
+            .sheet(isPresented: $showPicker) {
+                ImagePicker { picked in image = picked ?? image }
             }
             .onChange(of: ble.pendingQuestion) { q in
                 guard let q, !asking else { return }
@@ -68,6 +64,7 @@ struct WatchView: View {
                 Task { await sendLocation(quiet: true) }
             }
         }
+        .navigationViewStyle(.stack)
     }
 
     // MARK: các mục
@@ -78,7 +75,7 @@ struct WatchView: View {
             case .off:
                 Text("Bật Bluetooth trên iPhone và cho phép app dùng Bluetooth.").foregroundStyle(.secondary)
             case .connected:
-                LabeledContent("Đã nối", value: ble.watchName)
+                HStack { Text("Đã nối"); Spacer(); Text(ble.watchName).foregroundColor(.secondary) }
                 Button("Ngắt kết nối", role: .destructive) { ble.disconnect() }
             case .connecting:
                 HStack { ProgressView(); Text("Đang nối \(ble.watchName)...") }
@@ -98,7 +95,7 @@ struct WatchView: View {
 
     private var photoSection: some View {
         Section("Gửi ảnh lên màn hình") {
-            PhotosPicker(selection: $picked, matching: .images) { Label("Chọn ảnh", systemImage: "photo") }
+            Button { showPicker = true } label: { Label("Chọn ảnh", systemImage: "photo") }
             if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -140,7 +137,7 @@ struct WatchView: View {
     private var noteSection: some View {
         Section("Gửi lời nhắn") {
             TextField("Tiêu đề", text: $noteTitle)
-            TextField("Nội dung", text: $noteBody, axis: .vertical).lineLimit(1...4)
+            TextField("Nội dung", text: $noteBody)
             Button("Gửi lên đồng hồ") {
                 Task { if await ble.sendNote(title: noteTitle, body: noteBody) { status = "Đã gửi lời nhắn." } }
             }
@@ -150,7 +147,7 @@ struct WatchView: View {
 
     private var geminiSection: some View {
         Section {
-            TextField("Hỏi Gemini...", text: $question, axis: .vertical).lineLimit(1...4)
+            TextField("Hỏi Gemini...", text: $question)
             Button(asking ? "Đang hỏi..." : "Hỏi và hiện lên đồng hồ") { Task { await ask(question) } }
                 .disabled(asking || question.trimmingCharacters(in: .whitespaces).isEmpty)
             if !answer.isEmpty { Text(answer).font(.callout) }
@@ -216,6 +213,40 @@ struct WatchView: View {
             if await ble.sendImage(jpeg, save: false) { status = "Đã gửi bản đồ." }
         } catch {
             status = "Không tạo được bản đồ: \(error.localizedDescription)"
+        }
+    }
+}
+
+/// Chọn một ảnh từ thư viện (PHPicker, chạy được từ iOS 14).
+struct ImagePicker: UIViewControllerRepresentable {
+    var done: (UIImage?) -> Void
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        let vc = PHPickerViewController(configuration: config)
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let done: (UIImage?) -> Void
+        init(done: @escaping (UIImage?) -> Void) { self.done = done }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true)
+            guard let provider = results.first?.itemProvider, provider.canLoadObject(ofClass: UIImage.self) else {
+                done(nil); return
+            }
+            provider.loadObject(ofClass: UIImage.self) { obj, _ in
+                let img = obj as? UIImage
+                DispatchQueue.main.async { self.done(img) }
+            }
         }
     }
 }

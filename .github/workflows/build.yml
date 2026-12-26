@@ -23,15 +23,25 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/SmartDisplay.app Payload/
           zip -qry SmartDisplay.ipa Payload
+      - name: Build app SmartWatch (iOS 15, chỉ Bluetooth)
+        run: |
+          xcodebuild -project SmartDisplay.xcodeproj -scheme SmartWatch -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build-watch \
+            CODE_SIGNING_ALLOWED=NO build
+          rm -rf WPayload && mkdir -p WPayload/Payload
+          cp -R build-watch/Build/Products/Release-iphoneos/SmartWatch.app WPayload/Payload/
+          (cd WPayload && zip -qry ../SmartWatch.ipa Payload)
       - uses: actions/upload-artifact@v4
         with:
           name: SmartDisplay-ipa
-          path: SmartDisplay.ipa
+          path: |
+            SmartDisplay.ipa
+            SmartWatch.ipa
       - name: Đăng .ipa lên bản phát hành thử (nhánh đồng hồ S3)
         if: github.head_ref == 'watch-s3-bluetooth' || github.ref_name == 'watch-s3-bluetooth'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete watch-s3-latest --yes --cleanup-tag -R "$GITHUB_REPOSITORY" || true
-          gh release create watch-s3-latest SmartDisplay.ipa --prerelease --target "${{ github.event.pull_request.head.sha || github.sha }}" \
+          gh release create watch-s3-latest SmartDisplay.ipa SmartWatch.ipa --prerelease --target "${{ github.event.pull_request.head.sha || github.sha }}" \
             --title "SmartDisplay (đồng hồ S3) bản thử" --notes "Tự tạo từ nhánh watch-s3-bluetooth." -R "$GITHUB_REPOSITORY"
