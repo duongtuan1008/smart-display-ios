@@ -1,16 +1,15 @@
-import PhotosUI
 import SwiftUI
 
 struct PhotosView: View {
     @EnvironmentObject private var store: DisplayStore
-    @State private var picked: PhotosPickerItem?
+    @State private var choosingPhoto = false
     @State private var toDelete: Int?
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
     private let intervals = [5, 10, 30, 60, 300, 900]
 
     var body: some View {
-        NavigationStack {
+        Screen {
             ConnectedOnly {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
@@ -33,19 +32,18 @@ struct PhotosView: View {
             .background(Color.backdrop)
             .navigationTitle("Ảnh nền")
             .toolbar {
-                PhotosPicker(selection: $picked, matching: .images) { Label("Thêm ảnh", systemImage: "plus") }
+                Button { choosingPhoto = true } label: { Label("Thêm ảnh", systemImage: "plus") }
                     .disabled(store.connection != .connected || store.busy != nil)
             }
-            .onChange(of: picked) { item in
-                guard let item else { return }
-                picked = nil
-                Task {
-                    guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
+            .sheet(isPresented: $choosingPhoto) {
+                LibraryPicker { data in
+                    guard let data, let image = UIImage(data: data) else {
                         store.errorText = "Không đọc được ảnh này."
                         return
                     }
-                    await store.addPhoto(image)
+                    Task { await store.addPhoto(image) }
                 }
+                .ignoresSafeArea()
             }
             .confirmationDialog("Xóa ảnh này khỏi mạch?", isPresented: Binding(
                 get: { toDelete != nil }, set: { if !$0 { toDelete = nil } }

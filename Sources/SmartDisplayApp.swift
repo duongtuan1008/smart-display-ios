@@ -10,6 +10,8 @@ extension Color {
 struct SmartDisplayApp: App {
     @StateObject private var store = DisplayStore()
 
+    init() { clearListBackground() }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -26,7 +28,7 @@ struct RootView: View {
 
     var body: some View {
         TabView {
-            HomeView().tabItem { Label("Màn hình", systemImage: "gauge.medium") }
+            HomeView().tabItem { Label("Màn hình", systemImage: "speedometer") }
             PhotosView().tabItem { Label("Ảnh nền", systemImage: "photo.on.rectangle") }
             GifView().tabItem { Label("GIF", systemImage: "sparkles") }
             SettingsView().tabItem { Label("Cài đặt", systemImage: "gearshape") }

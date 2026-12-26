@@ -7,13 +7,13 @@ struct SettingsView: View {
     private let minutes = [1, 2, 5, 10, 15, 30, 60]
 
     var body: some View {
-        NavigationStack {
+        Screen {
             Form {
                 if store.connection == .connected {
                     if let sleep = store.sleep { sleepSection(sleep) }
                     Section {
                         NavigationLink { WifiView() } label: {
-                            LabeledContent("WiFi nhà", value: store.wifi?.connected == true ? (store.wifi?.ssid ?? "") : "Chưa nối")
+                            ValueRow(title: "WiFi nhà", value: store.wifi?.connected == true ? (store.wifi?.ssid ?? "") : "Chưa nối")
                         }
                     } footer: {
                         Text("Mạch cần WiFi nhà để lấy giờ và thời tiết. Mạch chỉ bắt được WiFi 2.4 GHz.")
@@ -37,7 +37,7 @@ struct SettingsView: View {
                     Text("Hiện thông báo iPhone lên mạch")
                 }
             }
-            .scrollContentBackground(.hidden)
+            .hidesListBackground()
             .background(Color.backdrop)
             .navigationTitle("Cài đặt")
             .onAppear { address = store.host }
@@ -68,15 +68,14 @@ struct WifiView: View {
     @EnvironmentObject private var store: DisplayStore
     @State private var networks: [WifiNetwork] = []
     @State private var chosen: WifiNetwork?
-    @State private var password = ""
     @State private var result: String?
 
     var body: some View {
         List {
             if let wifi = store.wifi {
                 Section("Hiện tại") {
-                    LabeledContent("Mạng", value: wifi.ssid.isEmpty ? "Chưa đặt" : wifi.ssid)
-                    LabeledContent("Trạng thái", value: wifi.connected ? "Đã nối" : "Chưa nối")
+                    ValueRow(title: "Mạng", value: wifi.ssid.isEmpty ? "Chưa đặt" : wifi.ssid)
+                    ValueRow(title: "Trạng thái", value: wifi.connected ? "Đã nối" : "Chưa nối")
                     if !wifi.connected, !wifi.message.isEmpty {
                         Text(wifi.message).font(.footnote).foregroundStyle(.secondary)
                     }
@@ -84,7 +83,7 @@ struct WifiView: View {
             }
             Section("Chọn WiFi nhà") {
                 ForEach(networks) { network in
-                    Button { password = ""; chosen = network } label: {
+                    Button { chosen = network } label: {
                         HStack {
                             Text(network.ssid).foregroundStyle(.white)
                             Spacer()
@@ -99,30 +98,61 @@ struct WifiView: View {
             }
             .disabled(store.busy != nil)
         }
-        .scrollContentBackground(.hidden)
+        .hidesListBackground()
         .background(Color.backdrop)
         .navigationTitle("WiFi nhà")
-        .alert(chosen?.ssid ?? "", isPresented: Binding(get: { chosen != nil }, set: { if !$0 { chosen = nil } }),
-               presenting: chosen) { network in
-            if network.secure { SecureField("Mật khẩu", text: $password) }
-            Button("Kết nối") {
-                Task {
-                    let joined = await store.joinWifi(ssid: network.ssid, password: password)
-                    if store.errorText == nil {
-                        result = joined
-                            ? "Mạch đã vào \(network.ssid). Bạn có thể đưa iPhone về WiFi nhà."
-                            : (store.wifi?.message.isEmpty == false ? store.wifi!.message : "Mạch chưa vào được mạng này.")
-                    }
-                }
-            }
-            Button("Hủy", role: .cancel) {}
-        } message: { _ in
-            Text("Mạch sẽ nhớ mạng này.")
+        .sheet(item: $chosen) { network in
+            JoinWifiView(network: network) { password in Task { await join(network, password: password) } }
         }
         .alert("Kết quả", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) {
             Button("Đóng", role: .cancel) {}
         } message: {
             Text(result ?? "")
         }
+    }
+    private func join(_ network: WifiNetwork, password: String) async {
+        let joined = await store.joinWifi(ssid: network.ssid, password: password)
+        guard store.errorText == nil else { return }
+        if joined {
+            result = "Mạch đã vào \(network.ssid). Bạn có thể đưa iPhone về WiFi nhà."
+        } else {
+            let message = store.wifi?.message ?? ""
+            result = message.isEmpty ? "Mạch chưa vào được mạng này." : message
+        }
+    }
+}
+
+/// Hỏi mật khẩu WiFi. Dùng trang riêng vì hộp thoại của iOS 15 không hiện được ô nhập.
+private struct JoinWifiView: View {
+    var network: WifiNetwork
+    var onJoin: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+
+    var body: some View {
+        Screen {
+            Form {
+                Section {
+                    if network.secure { SecureField("Mật khẩu", text: $password).onSubmit(join) }
+                    Button("Kết nối", action: join).disabled(network.secure && password.isEmpty)
+                } footer: {
+                    Text("Mạch sẽ nhớ mạng này.")
+                }
+            }
+            .hidesListBackground()
+            .background(Color.backdrop)
+            .navigationTitle(network.ssid)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(.accentCyan)
+    }
+
+    private func join() {
+        dismiss()
+        onJoin(password)
     }
 }

@@ -1,6 +1,6 @@
 # App iPhone Smart Display
 
-App điều khiển màn hình Smart Display (firmware bản 48) qua WiFi. Cần iOS 16 trở lên.
+App điều khiển màn hình Smart Display (firmware bản 48) qua WiFi. Cần iOS 15 trở lên (iPhone 6s, iPhone 7 dùng được).
 
 ## Có gì trong app
 
@@ -29,7 +29,7 @@ Thông báo iPhone hiện lên mạch là qua Bluetooth, không đi qua app này
 
 ## Lần mở đầu tiên
 
-1. Trên iPhone: **Cài đặt > Quyền riêng tư & Bảo mật > Chế độ nhà phát triển**, bật lên rồi khởi động lại máy.
+1. Chỉ với iOS 16 trở lên: **Cài đặt > Quyền riêng tư & Bảo mật > Chế độ nhà phát triển**, bật lên rồi khởi động lại máy. iOS 15 không có mục này, bỏ qua.
 2. **Cài đặt > Cài đặt chung > Quản lý VPN & Thiết bị**, chọn Apple ID của bạn và bấm Tin cậy.
 3. Cho iPhone vào WiFi "Smart Display" (mật khẩu 12345678), hoặc cùng WiFi nhà với mạch.
 4. Mở app và bấm **Cho phép** khi được hỏi quyền dùng mạng nội bộ.
