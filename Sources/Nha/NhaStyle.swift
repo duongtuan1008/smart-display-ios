@@ -18,6 +18,8 @@ enum Nha {
     static let dim = pair(0x5B6780, 0xA3AFC7)
     static let green = pair(0x0C8A43, 0x4ADE80)
     static let orange = pair(0xB85C00, 0xFFB454)
+    /// Vàng đèn, chỉ dùng cho hình, không dùng cho chữ.
+    static let amber = pair(0xF59E0B, 0xFFB454)
     static let red = pair(0xD92D20, 0xFF7A70)
     /// Nút chính luôn đủ đậm để chữ trắng đọc rõ ở cả hai giao diện.
     static let button = Color(red: 0.043, green: 0.36, blue: 1)
@@ -92,14 +94,33 @@ struct NhaSegments: View {
     }
 }
 
-/// Biểu tượng nhà có sóng WiFi.
+/// Biểu tượng nhà có sóng WiFi, tự vẽ vì hình nhà có sẵn của hệ thống có cửa che mất sóng.
 struct NhaLogo: View {
     var size: CGFloat
+
+    private var house: Path {
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * size, y: y * size) }
+        var g = Path()
+        g.move(to: p(0.04, 0.48))
+        g.addLine(to: p(0.5, 0.08))
+        g.addLine(to: p(0.96, 0.48))
+        g.move(to: p(0.17, 0.4))
+        g.addLine(to: p(0.17, 0.94))
+        g.addLine(to: p(0.83, 0.94))
+        g.addLine(to: p(0.83, 0.4))
+        g.move(to: p(0.72, 0.24))
+        g.addLine(to: p(0.72, 0.1))
+        g.addLine(to: p(0.84, 0.1))
+        g.addLine(to: p(0.84, 0.36))
+        return g
+    }
+
     var body: some View {
         ZStack {
-            Image(systemName: "house").font(.system(size: size, weight: .light))
-            Image(systemName: "wifi").font(.system(size: size * 0.3, weight: .semibold)).offset(y: size * 0.1)
+            house.stroke(style: StrokeStyle(lineWidth: size * 0.065, lineCap: .round, lineJoin: .round))
+            Image(systemName: "wifi").font(.system(size: size * 0.36, weight: .semibold)).offset(y: size * 0.14)
         }
+        .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 }

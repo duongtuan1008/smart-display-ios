@@ -71,6 +71,12 @@ jobs:
           sleep 30
           echo "--- stdout/stderr:"; cat app-out.txt app-err.txt 2>/dev/null | tail -40 || true
           xcrun simctl io "$UDID" screenshot SmartWatch-ui-2.png
+          # Ảnh đen thì xem luồng chính đang kẹt ở đâu, rồi chụp lại.
+          if [ "$(stat -f %z SmartWatch-ui-2.png)" -lt 200000 ]; then
+            sample SmartWatch 3 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -70 || true
+            sleep 30
+            xcrun simctl io "$UDID" screenshot SmartWatch-ui-2.png
+          fi
           echo "--- tiến trình app:"; xcrun simctl spawn "$UDID" launchctl list | grep -i smartwatch || echo "app không chạy"
           echo "--- crash:"; f=$(find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs -iname '*SmartWatch*' 2>/dev/null | head -1); echo "$f"; [ -n "$f" ] && head -c 9000 "$f" || true
           echo "--- log:"; xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "SmartWatch"' 2>/dev/null | grep -iE "error|fault|crash|assert|fatal" | tail -40 || true

@@ -74,11 +74,11 @@ struct NhaIcon {
         case "sensor":
             if unit.contains("°") { (symbol, color) = ("thermometer", Nha.red) }
             else if unit.hasPrefix("%") { (symbol, color) = ("drop.fill", Nha.blue) }
-            else if unit.lowercased().hasPrefix("lux") { (symbol, color) = ("sun.max.fill", Nha.orange) }
+            else if unit.lowercased().hasPrefix("lux") { (symbol, color) = ("sun.max.fill", Nha.amber) }
             else if unit.lowercased().hasPrefix("pp") { (symbol, color) = ("cloud.fill", Nha.blue) }
             else { (symbol, color) = ("gauge", Nha.blue) }
         default:
-            if look == "light" || (look.isEmpty && n.contains("đèn")) { (symbol, color) = ("lightbulb.fill", Nha.orange) }
+            if look == "light" || (look.isEmpty && n.contains("đèn")) { (symbol, color) = ("lightbulb.fill", Nha.amber) }
             else if look == "fan" || (look.isEmpty && n.contains("quạt")) { (symbol, color) = ("fanblades.fill", Nha.blue) }
             else if look == "pump" || (look.isEmpty && n.contains("bơm")) { (symbol, color) = ("drop.fill", Nha.blue) }
             else { (symbol, color) = ("powerplug.fill", Nha.blue) }
