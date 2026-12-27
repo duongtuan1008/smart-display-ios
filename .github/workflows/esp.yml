@@ -1,0 +1,26 @@
+name: Build firmware ESP
+on:
+  push:
+    paths: [esp-nha/**, .github/workflows/esp.yml]
+permissions:
+  contents: read
+jobs:
+  esp:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: esp32cam, fqbn: "esp32:esp32:esp32cam", board: 2}
+          - {name: esp32s3cam, fqbn: "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=huge_app", board: 3}
+          - {name: role-esp32, fqbn: "esp32:esp32:esp32", board: 1}
+          - {name: role-esp32c6, fqbn: "esp32:esp32:esp32c6", board: 1}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - run: |
+          arduino-cli config init --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install ArduinoJson@7
+          arduino-cli compile --warnings default --fqbn "${{ matrix.fqbn }}" --build-property "compiler.cpp.extra_flags=-DBOARD=${{ matrix.board }}" esp-nha

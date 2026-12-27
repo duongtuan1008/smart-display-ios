@@ -42,7 +42,7 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "15.0"
-    sources: [Sources/Watch, WatchApp, Assets.xcassets]
+    sources: [Sources/Watch, Sources/Nha, WatchApp, Assets.xcassets]
     scheme: {}
     settings:
       base:
@@ -73,3 +73,9 @@ targets:
         UIBackgroundModes: [location, bluetooth-central]
         NSLocationAlwaysAndWhenInUseUsageDescription: App dùng vị trí để chỉ đường trên đồng hồ cả khi khóa màn hình.
         NSPhotoLibraryUsageDescription: App cần chọn ảnh để gửi lên đồng hồ.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.smartdisplay.watch.pair
+            CFBundleURLSchemes: [smarthome]
+        NSLocalNetworkUsageDescription: App nối với máy chủ nhà để xem camera và điều khiển thiết bị.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true

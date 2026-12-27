@@ -1,0 +1,290 @@
+"""Kiem thu may chu: python kiem_thu.py"""
+import base64
+import http.client
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+
+import camera_gia_lap
+import esp
+import server
+
+
+class Client:
+    def __init__(self, port):
+        self.port, self.token = port, ""
+
+    def call(self, path, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        head = {"Authorization": "Bearer " + self.token}
+        c.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), head)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        out = json.loads(data) if "json" in r.getheader("Content-Type") else data
+        if isinstance(out, dict) and "token" in out:
+            self.token = out["token"]
+        return r.status, out
+
+
+class FakeEsp:
+    """Mach ESP gia lap: hai cong tac, hoac mot camera."""
+
+    def __init__(self, port, eid="rl-0123456789ab", channels=None):
+        self.port, self.eid, self.key = port, eid, os.urandom(32)
+        self.text = base64.urlsafe_b64encode(self.key).decode().rstrip("=")
+        self.state = {"a": "off", "b": "off"}
+        self.channels, self.on, self.obey, self.last = channels, False, True, 0
+
+    def body(self, wait=False):
+        ch = self.channels or [{"id": k, "kind": "switch", "name": "Den " + k, "state": v} for k, v in self.state.items()]
+        return json.dumps({"fw": "1.0", "wait": wait, "ch": ch}).encode()
+
+    def post(self, body, stamp=None, key=None):
+        self.last = stamp or max(self.last + 1, esp.now_ms())
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request("POST", "/esp/sync", body, {"X-Nha-Id": self.eid, "X-Nha-Time": str(self.last),
+                                              "X-Nha-Sign": esp.sign_request(key or self.key, self.eid, self.last, body)})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        if r.status == 200:
+            assert r.getheader("X-Nha-Sign") == esp.sign_reply(self.key, self.last, data)
+        return r.status, json.loads(data)
+
+    def loop(self):
+        while self.on:
+            status, out = self.post(self.body(wait=True))
+            if status == 200 and self.obey:
+                self.state.update({k: "on" if v else "off" for k, v in out["set"].items()})
+
+    def run(self):
+        self.on = True
+        threading.Thread(target=self.loop, daemon=True).start()
+        time.sleep(0.4)
+
+
+PW = "mat-khau-dai-123"
+
+
+class Test(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.app = server.App(os.path.join(self.dir.name, "t.db"))
+        self.web = server.make_server(self.app, "127.0.0.1", 0)
+        self.port = self.web.server_address[1]
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        self.owner = self.client()
+        self.assertEqual(self.owner.call("/api/setup", {"code": self.app.setup_code, "name": "chu", "password": PW})[0], 200)
+
+    def tearDown(self):
+        for s in (self.web, self.app.sim):
+            s.shutdown()
+            s.server_close()
+        self.app.db.close()
+        self.dir.cleanup()
+
+    def client(self):
+        return Client(self.port)
+
+    def add(self, name, role="member", **more):
+        status, r = self.owner.call("/api/users", dict(name=name, role=role, password=PW, **more))
+        self.assertEqual(status, 200, r)
+        c = self.client()
+        self.assertEqual(c.call("/api/login", {"name": name, "password": PW})[0], 200)
+        return r["id"], c
+
+    def grant(self, uid, device, level):
+        self.assertEqual(self.owner.call("/api/users/%d/grant" % uid, {"device": device, "level": level})[0], 200)
+
+    def test_setup_once(self):
+        self.assertEqual(self.client().call("/api/setup", {"code": "x", "name": "ke xau", "password": PW})[0], 409)
+
+    def test_everything_needs_login(self):
+        c = self.client()
+        for path in ("/api/devices", "/api/users", "/api/log", "/api/cameras/1/frame"):
+            self.assertEqual(c.call(path)[0], 401, path)
+        self.assertEqual(c.call("/api/devices/3/set", {"on": True})[0], 401)
+
+    def test_member_sees_only_granted(self):
+        uid, c = self.add("an")
+        self.assertEqual(c.call("/api/devices")[1]["devices"], [])
+        self.assertEqual(c.call("/api/cameras/1/frame")[0], 404)
+        self.grant(uid, 1, "view")
+        self.grant(uid, 3, "view")
+        self.assertEqual([d["id"] for d in c.call("/api/devices")[1]["devices"]], [1, 3])
+        self.assertEqual(c.call("/api/devices/3/set", {"on": True})[0], 403)
+        self.assertEqual(c.call("/api/devices/4/set", {"on": True})[0], 404)
+        self.grant(uid, 3, "control")
+        self.assertEqual(c.call("/api/devices/3/set", {"on": True}), (200, {"state": "on"}))
+
+    def test_member_cannot_manage(self):
+        uid, c = self.add("an")
+        for path, body in (("/api/users", None), ("/api/log", None), ("/api/users", {"name": "x1", "role": "member", "password": PW}),
+                           ("/api/users/%d/grant" % uid, {"device": 1, "level": "control"}),
+                           ("/api/cameras", {"name": "x", "url": "http://192.168.1.5/"}), ("/api/devices/1/delete", {})):
+            self.assertIn(c.call(path, body)[0], (403, 404), path)
+        self.assertEqual(self.owner.call("/api/users", {"name": "x2", "role": "owner", "password": PW})[0], 400)
+
+    def test_revoke_stops_video_at_once(self):
+        uid, c = self.add("an")
+        self.grant(uid, 1, "view")
+        status, jpeg = c.call("/api/cameras/1/frame")
+        self.assertEqual((status, jpeg[:2]), (200, b"\xff\xd8"))
+        self.grant(uid, 1, "none")
+        self.assertEqual(c.call("/api/cameras/1/frame")[0], 404)
+
+    def test_disable_and_delete_end_session(self):
+        uid, c = self.add("an")
+        self.owner.call("/api/users/%d" % uid, {"disabled": True})
+        self.assertEqual(c.call("/api/devices")[0], 401)
+        self.assertEqual(c.call("/api/login", {"name": "an", "password": PW})[0], 401)
+        uid, c = self.add("binh")
+        self.owner.call("/api/users/%d/delete" % uid, {})
+        self.assertEqual(c.call("/api/devices")[0], 401)
+
+    def test_guest_expires(self):
+        uid, c = self.add("khach", "guest", hours=1)
+        self.assertEqual(c.call("/api/devices")[0], 200)
+        self.app.run("UPDATE users SET expires=? WHERE id=?", int(time.time()) - 1, uid)
+        self.assertEqual(c.call("/api/devices")[0], 401)
+        self.assertEqual(self.owner.call("/api/users", {"name": "k2", "role": "guest", "password": PW})[0], 400)
+
+    def test_lockout(self):
+        c = self.client()
+        for _ in range(server.FAIL_LIMIT):
+            self.assertEqual(c.call("/api/login", {"name": "chu", "password": "sai"})[0], 401)
+        self.assertEqual(c.call("/api/login", {"name": "chu", "password": PW})[0], 429)
+
+    def test_totp(self):
+        # vi du trong RFC 6238
+        self.assertEqual(server.totp_code("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59 // 30), "287082")
+        s = self.owner.call("/api/me/totp/new", {})[1]["secret"]
+        now = int(time.time()) // 30
+        self.assertEqual(self.owner.call("/api/me/totp", {"secret": s, "password": PW, "code": server.totp_code(s, now - 1)})[0], 200)
+        c = self.client()
+        self.assertTrue(c.call("/api/login", {"name": "chu", "password": PW})[1]["need_code"])
+        good = {"name": "chu", "password": PW, "code": server.totp_code(s, now + 1)}
+        self.assertEqual(c.call("/api/login", good)[0], 200)
+        self.assertEqual(self.client().call("/api/login", good)[0], 401, "ma da dung phai bi tu choi")
+
+    def test_token_never_stored_plain(self):
+        rows = [r["token"] for r in self.app.all("SELECT token FROM sessions")]
+        self.assertNotIn(self.owner.token, rows)
+
+    def test_camera_address_lan_only(self):
+        for url in ("http://8.8.8.8/", "http://127.0.0.1/", "http://169.254.169.254/", "file:///etc/passwd", "http://example.com/"):
+            self.assertEqual(self.owner.call("/api/cameras", {"name": "x", "url": url})[0], 400, url)
+        self.assertEqual(self.owner.call("/api/cameras", {"name": "x", "url": "192.168.1.5:81/stream"})[0], 200)
+
+    def test_many_viewers_one_camera_connection(self):
+        seqs, start = [], time.time()
+
+        def watch():
+            c, after = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20), 0
+            for _ in range(20):
+                c.request("GET", "/api/cameras/1/frame?after=%d" % after, headers={"Authorization": "Bearer " + self.owner.token})
+                r = c.getresponse()
+                r.read()
+                after = int(r.getheader("X-Seq"))
+            seqs.append(after)
+            c.close()
+        ts = [threading.Thread(target=watch) for _ in range(5)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual(len(seqs), 5)
+        self.assertLess(time.time() - start, 5)
+        self.assertEqual(len(self.app.hub.cameras), 1)
+
+    def pair(self, mach, name="Tủ điện", room="Bếp"):
+        r = self.owner.call("/api/esps", {"id": mach.eid, "key": mach.text, "name": name, "room": room})
+        self.assertEqual(r[0], 200, r)
+
+    def device_ids(self, client=None):
+        return {d["name"]: d for d in (client or self.owner).call("/api/devices")[1]["devices"] if d["esp"]}
+
+    def test_esp_needs_its_own_key(self):
+        a, b = FakeEsp(self.port), FakeEsp(self.port, "rl-ffffffffffff")
+        self.assertEqual(a.post(a.body())[0], 401)
+        self.pair(a)
+        self.pair(b, "Mạch hai")
+        self.assertEqual(a.post(a.body(), key=b.key)[0], 401)
+        self.assertEqual(a.post(a.body())[0], 200)
+        self.assertEqual(sorted(self.device_ids()), ["Den a", "Den b"])
+
+    def test_esp_replay_rejected(self):
+        a = FakeEsp(self.port)
+        self.pair(a)
+        self.assertEqual(a.post(a.body())[0], 200)
+        self.assertEqual(a.post(a.body(), stamp=a.last)[0], 401)
+        self.assertEqual(a.post(a.body(), stamp=esp.now_ms() + 10 * 60000)[0], 401)
+
+    def test_esp_command_confirmed(self):
+        a = FakeEsp(self.port)
+        self.pair(a)
+        a.run()
+        d = self.device_ids()["Den a"]
+        self.assertTrue(d["online"])
+        start = time.time()
+        self.assertEqual(self.owner.call("/api/devices/%d/set" % d["id"], {"on": True})[0], 200)
+        self.assertLess(time.time() - start, 2)
+        self.assertEqual(a.state, {"a": "on", "b": "off"})
+        self.assertEqual(self.device_ids()["Den a"]["state"], "on")
+        a.obey = False
+        self.assertEqual(self.owner.call("/api/devices/%d/set" % d["id"], {"on": False})[0], 503)
+        self.assertEqual(self.device_ids()["Den a"]["state"], "on")
+        a.on = False
+
+    def test_offline_esp_never_acts_late(self):
+        a = FakeEsp(self.port)
+        self.pair(a)
+        a.post(a.body())
+        d = self.device_ids()["Den a"]
+        self.assertEqual(self.owner.call("/api/devices/%d/set" % d["id"], {"on": True})[0], 503)
+        self.assertEqual(a.post(a.body())[1]["set"], {})
+
+    def test_revoke_and_rekey(self):
+        a = FakeEsp(self.port)
+        self.pair(a)
+        a.post(a.body())
+        uid, c = self.add("an")
+        d = self.device_ids()["Den a"]
+        self.grant(uid, d["id"], "control")
+        old, new = a.key, FakeEsp(self.port)
+        self.pair(new, "Tủ mới")
+        self.assertEqual(a.post(a.body(), key=old)[0], 401, "khoa cu phai het tac dung")
+        new.post(new.body())
+        self.assertEqual(self.device_ids(c)["Den a"]["id"], d["id"], "quyen da cap van con")
+        self.assertEqual(self.owner.call("/api/esps/%s/delete" % a.eid, {})[0], 200)
+        self.assertEqual(new.post(new.body())[0], 401)
+        self.assertEqual(self.device_ids(), {})
+
+    def test_rename_and_owner_only(self):
+        a = FakeEsp(self.port, "cam-0123456789ab", [{"id": "cam", "kind": "camera", "state": ""}])
+        self.pair(a, "Sân")
+        a.post(a.body())
+        self.assertEqual(self.owner.call("/api/esps/" + a.eid, {"name": "Sân sau", "room": "Vườn"})[0], 200)
+        self.assertEqual(self.device_ids()["Sân sau"]["room"], "Vườn")
+        self.assertEqual(a.post(a.body())[1]["name"], "Sân sau")
+        _, c = self.add("an")
+        self.assertEqual(c.call("/api/esps")[0], 403)
+        self.assertEqual(c.call("/api/esps/" + a.eid + "/delete", {})[0], 403)
+        self.assertNotIn(a.text, json.dumps(self.owner.call("/api/esps")[1]), "khoa khong bao gio gui lai cho app")
+
+    def test_esp_camera_stream_needs_token(self):
+        a = FakeEsp(self.port, "cam-0123456789ab")
+        cam = camera_gia_lap.start(0, "/cua/stream?t=" + esp.camera_token(a.key))
+        a.channels = [{"id": "cam", "kind": "camera", "port": cam.server_address[1], "path": "/cua/stream"}]
+        self.pair(a, "Sân")
+        self.assertEqual(a.post(a.body())[1]["cam"], esp.camera_token(a.key))
+        status, jpeg = self.owner.call("/api/cameras/%d/frame" % self.device_ids()["Sân"]["id"])
+        self.assertEqual((status, jpeg[:2]), (200, b"\xff\xd8"))
+        cam.shutdown()
+        cam.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

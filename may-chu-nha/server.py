@@ -1,0 +1,751 @@
+"""May chu nha - ban thu. Chi dung thu vien co san cua Python 3.8 tro len.
+
+Chay:  python server.py            (dien thoai cung WiFi mo duoc)
+       python server.py --chi-may-nay   (chi mo duoc tren chinh may nay)
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import sqlite3
+import struct
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, urlparse
+
+import camera
+import camera_gia_lap
+import esp
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SESSION_DAYS = 30
+MAX_BODY = 16 * 1024
+FAIL_LIMIT = 5            # so lan nhap sai truoc khi khoa
+FAIL_WINDOW = 15 * 60     # khoa trong 15 phut
+HELLO = "Máy chủ nhà đang chạy. Mở tab Nhà trong app SmartWatch và nhập địa chỉ này.\n"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  role TEXT NOT NULL CHECK(role IN ('owner','member','guest')),
+  pw TEXT NOT NULL, totp TEXT, totp_last INTEGER NOT NULL DEFAULT 0,
+  expires INTEGER, disabled INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sessions(
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS esps(
+  id TEXT PRIMARY KEY, key TEXT NOT NULL, name TEXT NOT NULL, room TEXT NOT NULL DEFAULT '',
+  fw TEXT NOT NULL DEFAULT '', seen INTEGER);
+CREATE TABLE IF NOT EXISTS devices(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('camera','switch','lock','sensor')),
+  room TEXT NOT NULL DEFAULT '', url TEXT, state TEXT NOT NULL DEFAULT '', sim INTEGER NOT NULL DEFAULT 0,
+  esp TEXT REFERENCES esps(id) ON DELETE CASCADE, ch TEXT, UNIQUE(esp, ch));
+CREATE TABLE IF NOT EXISTS grants(
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  control INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, device_id));
+CREATE TABLE IF NOT EXISTS log(
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL);
+"""
+
+
+class ApiError(Exception):
+    def __init__(self, status, message, **extra):
+        super().__init__(message)
+        self.status, self.message, self.extra = status, message, extra
+
+
+# ---------- mat khau va ma 2 buoc ----------
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    key = hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1)
+    return salt.hex() + "$" + key.hex()
+
+
+def check_password(password, stored):
+    salt, key = stored.split("$")
+    got = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2 ** 14, r=8, p=1)
+    return hmac.compare_digest(got.hex(), key)
+
+
+DUMMY_HASH = hash_password(secrets.token_hex(16))
+
+
+def totp_code(secret, step):
+    digest = hmac.new(base64.b32decode(secret), struct.pack(">Q", step), hashlib.sha1).digest()
+    at = digest[-1] & 15
+    return "%06d" % ((struct.unpack(">I", digest[at:at + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def totp_match(secret, code, last_used):
+    """Tra ve buoc thoi gian khop, hoac None. Moi ma chi dung duoc mot lan."""
+    now = int(time.time()) // 30
+    for step in (now - 1, now, now + 1):
+        if step > last_used and hmac.compare_digest(totp_code(secret, step).encode(), code.encode()):
+            return step
+    return None
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+# ---------- ung dung ----------
+class App:
+    def __init__(self, db_path, sim_port=0):
+        self.db_path = db_path
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.executescript(SCHEMA)
+        self.fails = {}
+        self.sim = camera_gia_lap.start(sim_port)
+        self.sim_base = "http://127.0.0.1:%d" % self.sim.server_address[1]
+        self.hub = camera.Hub()
+        self.esp = esp.EspHub(self)
+        self.setup_code = None
+        if not self.one("SELECT 1 FROM users WHERE role='owner'"):
+            self.setup_code = "%08d" % secrets.randbelow(10 ** 8)
+        if not self.one("SELECT 1 FROM devices"):
+            self.seed()
+
+    def seed(self):
+        for name, kind, room, url, state in [
+            ("Cửa chính", "camera", "Ngoài sân", "sim:/cua/stream", ""),
+            ("Phòng khách", "camera", "Phòng khách", "sim:/khach/stream", ""),
+            ("Đèn trần", "switch", "Phòng khách", None, "off"),
+            ("Quạt", "switch", "Phòng ngủ", None, "off"),
+            ("Khóa cửa chính", "lock", "Ngoài sân", None, "on"),
+            ("Nhiệt độ", "sensor", "Phòng ngủ", None, "27.5 °C"),
+        ]:
+            self.run("INSERT INTO devices(name,kind,room,url,state,sim) VALUES(?,?,?,?,?,1)",
+                     name, kind, room, url, state)
+
+    def one(self, sql, *args):
+        with self.lock:
+            return self.db.execute(sql, args).fetchone()
+
+    def all(self, sql, *args):
+        with self.lock:
+            return self.db.execute(sql, args).fetchall()
+
+    def run(self, sql, *args):
+        with self.lock:
+            return self.db.execute(sql, args)
+
+    def log(self, who, what):
+        self.run("INSERT INTO log(at,who,what) VALUES(?,?,?)", int(time.time()), who, what)
+        self.run("DELETE FROM log WHERE id <= (SELECT MAX(id) FROM log) - 2000")
+
+    # --- chong do mat khau ---
+    def check_locked(self, *keys):
+        now = time.time()
+        with self.lock:
+            for key in keys:
+                recent = [t for t in self.fails.get(key, []) if now - t < FAIL_WINDOW]
+                if recent:
+                    self.fails[key] = recent
+                else:
+                    self.fails.pop(key, None)
+                if len(recent) >= FAIL_LIMIT:
+                    minutes = int((FAIL_WINDOW - (now - recent[0])) // 60) + 1
+                    raise ApiError(429, "Nhập sai nhiều lần. Thử lại sau %d phút." % minutes)
+
+    def add_fail(self, *keys):
+        with self.lock:
+            if len(self.fails) > 5000:
+                self.fails.clear()
+            for key in keys:
+                self.fails.setdefault(key, []).append(time.time())
+
+    def clear_fails(self, *keys):
+        with self.lock:
+            for key in keys:
+                self.fails.pop(key, None)
+
+    # --- quyen ---
+    def user_for(self, token):
+        if not token:
+            return None
+        now = int(time.time())
+        return self.one(
+            "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? "
+            "AND u.disabled=0 AND (u.expires IS NULL OR u.expires>?)", token_hash(token), now, now)
+
+    def access(self, user, device_id):
+        """None = khong thay thiet bi, 0 = chi xem, 1 = xem va dieu khien."""
+        if user["role"] == "owner":
+            return 1
+        row = self.one("SELECT control FROM grants WHERE user_id=? AND device_id=?", user["id"], device_id)
+        return None if row is None else row["control"]
+
+    def device(self, user, device_id, control=False):
+        row = self.one("SELECT * FROM devices WHERE id=?", device_id)
+        level = self.access(user, device_id) if row else None
+        if level is None:
+            # cung mot cau tra loi, de nguoi khong co quyen khong biet thiet bi co ton tai
+            raise ApiError(404, "Không tìm thấy thiết bị.")
+        if control and not level:
+            raise ApiError(403, "Bạn chỉ được xem thiết bị này.")
+        return row
+
+    def new_session(self, user_id):
+        token = secrets.token_urlsafe(32)
+        self.run("DELETE FROM sessions WHERE expires<?", int(time.time()))
+        self.run("INSERT INTO sessions VALUES(?,?,?)", token_hash(token), user_id,
+                 int(time.time()) + SESSION_DAYS * 86400)
+        return token
+
+
+# ---------- kiem tra du lieu nhap ----------
+def text(body, key, label, low=1, high=60):
+    value = body.get(key)
+    if not isinstance(value, str):
+        raise ApiError(400, "Thiếu %s." % label)
+    value = value.strip()
+    if not low <= len(value) <= high:
+        raise ApiError(400, "%s cần từ %d đến %d ký tự." % (label[0].upper() + label[1:], low, high))
+    return value
+
+
+def password(body, key="password"):
+    value = body.get(key)
+    if not isinstance(value, str) or not 10 <= len(value) <= 200:
+        raise ApiError(400, "Mật khẩu cần ít nhất 10 ký tự.")
+    return value
+
+
+def raw_str(body, key):
+    value = body.get(key, "")
+    return value[:200] if isinstance(value, str) else ""
+
+
+def camera_url(value):
+    """Chi nhan dia chi IP trong mang nha, de may chu khong bi dung de goi ra ngoai."""
+    if "://" not in value:
+        value = "http://" + value
+    try:
+        parts = urlparse(value)
+        ip = ipaddress.ip_address(parts.hostname or "")
+        parts.port
+    except ValueError:
+        raise ApiError(400, "Nhập địa chỉ dạng http://192.168.1.50:81/stream.")
+    lan = any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")) \
+        if ip.version == 4 else False
+    if parts.scheme != "http" or parts.username or not lan or re.search(r"\s", value):
+        raise ApiError(400, "Camera phải có địa chỉ trong mạng nhà, ví dụ http://192.168.1.50:81/stream.")
+    return value
+
+
+def expiry(body):
+    hours = body.get("hours")
+    if type(hours) not in (int, float) or not 1 <= hours <= 24 * 90:
+        raise ApiError(400, "Khách cần thời hạn từ 1 giờ đến 90 ngày.")
+    return int(time.time() + hours * 3600)
+
+
+# ---------- cac lenh ----------
+def need_owner(user):
+    if user["role"] != "owner":
+        raise ApiError(403, "Chỉ chủ nhà làm được việc này.")
+
+
+def public_user(user):
+    return {"id": user["id"], "name": user["name"], "role": user["role"], "totp": bool(user["totp"]),
+            "expires": user["expires"]}
+
+
+def api_status(app, h, user, body):
+    return {"setup": app.setup_code is not None, "user": public_user(user) if user else None}
+
+
+def api_setup(app, h, user, body):
+    keys = ("setup",)
+    app.check_locked(*keys)
+    with app.lock:
+        if app.setup_code is None:
+            raise ApiError(409, "Nhà này đã có chủ nhà.")
+        if not hmac.compare_digest(raw_str(body, "code").strip().encode(), app.setup_code.encode()):
+            app.add_fail(*keys)
+            raise ApiError(403, "Mã cài đặt không đúng. Xem mã trên cửa sổ máy chủ.")
+        name = text(body, "name", "tên", 2, 30)
+        uid = app.run("INSERT INTO users(name,role,pw) VALUES(?,'owner',?)", name,
+                      hash_password(password(body))).lastrowid
+        app.setup_code = None
+    app.log(name, "tạo tài khoản chủ nhà")
+    return {"token": app.new_session(uid)}
+
+
+def api_login(app, h, user, body):
+    name, code = raw_str(body, "name").strip(), raw_str(body, "code").replace(" ", "")
+    keys = ("ip:" + h.client_ip(), "user:" + name.lower())
+    app.check_locked(*keys)
+    now = int(time.time())
+    row = app.one("SELECT * FROM users WHERE name=? AND disabled=0 AND (expires IS NULL OR expires>?)", name, now)
+    good = check_password(raw_str(body, "password"), row["pw"] if row else DUMMY_HASH)
+    if not row or not good:
+        app.add_fail(*keys)
+        raise ApiError(401, "Tên hoặc mật khẩu không đúng.")
+    if row["totp"]:
+        if not code:
+            raise ApiError(401, "Nhập mã 6 số trong ứng dụng xác thực.", need_code=True)
+        with app.lock:
+            last = app.one("SELECT totp_last FROM users WHERE id=?", row["id"])["totp_last"]
+            step = totp_match(row["totp"], code, last)
+            if step is not None:
+                app.run("UPDATE users SET totp_last=? WHERE id=?", step, row["id"])
+        if step is None:
+            app.add_fail(*keys)
+            raise ApiError(401, "Mã 6 số không đúng hoặc đã dùng.", need_code=True)
+    app.clear_fails(*keys)
+    app.log(row["name"], "đăng nhập")
+    return {"token": app.new_session(row["id"])}
+
+
+def api_logout(app, h, user, body):
+    app.run("DELETE FROM sessions WHERE token=?", token_hash(h.token()))
+    return {}
+
+
+def api_my_password(app, h, user, body):
+    key = "pw:%d" % user["id"]
+    app.check_locked(key)
+    if not check_password(raw_str(body, "old"), user["pw"]):
+        app.add_fail(key)
+        raise ApiError(403, "Mật khẩu hiện tại không đúng.")
+    app.run("UPDATE users SET pw=? WHERE id=?", hash_password(password(body)), user["id"])
+    app.run("DELETE FROM sessions WHERE user_id=? AND token<>?", user["id"], token_hash(h.token()))
+    app.log(user["name"], "đổi mật khẩu")
+    return {}
+
+
+def api_totp_new(app, h, user, body):
+    secret = base64.b32encode(secrets.token_bytes(20)).decode()
+    label = quote("Nha:" + user["name"])
+    return {"secret": secret, "link": "otpauth://totp/%s?secret=%s&issuer=Nha" % (label, secret)}
+
+
+def api_totp_set(app, h, user, body):
+    key = "pw:%d" % user["id"]
+    app.check_locked(key)
+    if not check_password(raw_str(body, "password"), user["pw"]):
+        app.add_fail(key)
+        raise ApiError(403, "Mật khẩu không đúng.")
+    if body.get("off") is True:
+        app.run("UPDATE users SET totp=NULL WHERE id=?", user["id"])
+        app.log(user["name"], "tắt xác thực 2 bước")
+        return {}
+    secret = raw_str(body, "secret")
+    if not re.fullmatch(r"[A-Z2-7]{32}", secret):
+        raise ApiError(400, "Mã bí mật không hợp lệ.")
+    step = totp_match(secret, raw_str(body, "code").replace(" ", ""), 0)
+    if step is None:
+        raise ApiError(400, "Mã 6 số không đúng. Kiểm tra giờ trên điện thoại và máy chủ.")
+    app.run("UPDATE users SET totp=?, totp_last=? WHERE id=?", secret, step, user["id"])
+    app.log(user["name"], "bật xác thực 2 bước")
+    return {}
+
+
+def api_devices(app, h, user, body):
+    out = []
+    for d in app.all("SELECT * FROM devices ORDER BY kind<>'camera', id"):
+        level = app.access(user, d["id"])
+        if level is not None:
+            item = {k: d[k] for k in ("id", "name", "kind", "room", "state")}
+            item.update(control=bool(level), sim=bool(d["sim"]), esp=bool(d["esp"]),
+                        online=not d["esp"] or app.esp.online(d["esp"], d["ch"]))
+            out.append(item)
+    return {"devices": out}
+
+
+def api_device_set(app, h, user, body, device_id):
+    d = app.device(user, device_id, control=True)
+    if d["kind"] not in ("switch", "lock") or type(body.get("on")) is not bool:
+        raise ApiError(400, "Thiết bị này không bật tắt được.")
+    on = body["on"]
+    if d["esp"]:
+        if not app.esp.command(d["esp"], d["ch"], on):
+            raise ApiError(503, "%s không phản hồi. Kiểm tra nguồn và WiFi của mạch." % d["name"])
+    else:
+        app.run("UPDATE devices SET state=? WHERE id=?", "on" if on else "off", device_id)
+    verb = ("khóa" if on else "mở khóa") if d["kind"] == "lock" else ("bật" if on else "tắt")
+    app.log(user["name"], "%s %s (%s)" % (verb, d["name"], d["room"]))
+    return {"state": "on" if on else "off"}
+
+
+def api_camera_add(app, h, user, body):
+    need_owner(user)
+    name = text(body, "name", "tên camera", 1, 40)
+    url = camera_url(text(body, "url", "địa chỉ camera", 7, 200))
+    room = raw_str(body, "room").strip()[:40]
+    new = app.run("INSERT INTO devices(name,kind,room,url) VALUES(?,'camera',?,?)", name, room, url).lastrowid
+    app.log(user["name"], "thêm camera " + name)
+    return {"id": new}
+
+
+def api_device_delete(app, h, user, body, device_id):
+    need_owner(user)
+    d = app.device(user, device_id)
+    if d["esp"]:
+        raise ApiError(400, "Thiết bị này thuộc một mạch ESP. Hãy gỡ mạch đó trong mục Mạch ESP.")
+    app.run("DELETE FROM devices WHERE id=?", device_id)
+    app.log(user["name"], "xóa thiết bị " + d["name"])
+    return {}
+
+
+def api_device_edit(app, h, user, body, device_id):
+    need_owner(user)
+    d = app.device(user, device_id)
+    name, room = text(body, "name", "tên", 1, 40), raw_str(body, "room").strip()[:40]
+    app.run("UPDATE devices SET name=?, room=? WHERE id=?", name, room, device_id)
+    app.log(user["name"], "đổi tên %s thành %s" % (d["name"], name))
+    return {}
+
+
+def esp_name(body):
+    name = text(body, "name", "tên", 1, 24)
+    if len(name.encode()) > 24:
+        raise ApiError(400, "Tên quá dài. Rút ngắn bớt vài chữ.")
+    return name
+
+
+def api_esps(app, h, user, body):
+    need_owner(user)
+    out = []
+    for e in app.all("SELECT * FROM esps ORDER BY name"):
+        devices = [d["name"] for d in app.all("SELECT name FROM devices WHERE esp=? ORDER BY id", e["id"])]
+        out.append({"id": e["id"], "name": e["name"], "room": e["room"], "fw": e["fw"], "seen": e["seen"],
+                    "online": app.esp.online(e["id"]), "ip": app.esp.ip(e["id"]), "devices": devices})
+    return {"esps": out}
+
+
+def api_esp_pair(app, h, user, body):
+    need_owner(user)
+    eid, key = raw_str(body, "id").strip(), raw_str(body, "key").strip()
+    if not esp.ID.fullmatch(eid) or not esp.key_bytes(key):
+        raise ApiError(400, "Khóa của mạch không đúng. Sao chép lại toàn bộ khóa trên mạch.")
+    name, room = esp_name(body), raw_str(body, "room").strip()[:40]
+    known = app.one("SELECT * FROM esps WHERE id=?", eid)
+    if known:  # mach da tao khoa moi: giu ten thiet bi va quyen da cap
+        app.run("UPDATE esps SET key=?, name=?, room=? WHERE id=?", key, name, room, eid)
+        app.run("UPDATE devices SET name=? WHERE esp=? AND name=?", name, eid, known["name"])
+        app.esp.forget(eid)
+    else:
+        app.run("INSERT INTO esps(id,key,name,room) VALUES(?,?,?,?)", eid, key, name, room)
+    app.log(user["name"], ("đổi khóa mạch " if known else "thêm mạch ") + name)
+    return {}
+
+
+def one_esp(app, user, eid):
+    need_owner(user)
+    row = app.one("SELECT * FROM esps WHERE id=?", eid)
+    if not row:
+        raise ApiError(404, "Không tìm thấy mạch này.")
+    return row
+
+
+def api_esp_edit(app, h, user, body, eid):
+    e = one_esp(app, user, eid)
+    name, room = esp_name(body), raw_str(body, "room").strip()[:40]
+    app.run("UPDATE esps SET name=?, room=? WHERE id=?", name, room, eid)
+    app.run("UPDATE devices SET name=? WHERE esp=? AND name=?", name, eid, e["name"])
+    app.run("UPDATE devices SET room=? WHERE esp=? AND room=?", room, eid, e["room"])
+    app.log(user["name"], "đổi tên mạch %s thành %s" % (e["name"], name))
+    return {}
+
+
+def api_esp_delete(app, h, user, body, eid):
+    e = one_esp(app, user, eid)
+    app.run("DELETE FROM esps WHERE id=?", eid)
+    app.esp.forget(eid)
+    app.log(user["name"], "gỡ mạch và thu hồi khóa " + e["name"])
+    return {}
+
+
+def api_users(app, h, user, body):
+    need_owner(user)
+    users = []
+    for u in app.all("SELECT * FROM users ORDER BY id"):
+        item = public_user(u)
+        item["disabled"] = bool(u["disabled"])
+        item["grants"] = {str(g["device_id"]): bool(g["control"])
+                          for g in app.all("SELECT * FROM grants WHERE user_id=?", u["id"])}
+        users.append(item)
+    return {"users": users}
+
+
+def api_user_add(app, h, user, body):
+    need_owner(user)
+    name, role = text(body, "name", "tên", 2, 30), body.get("role")
+    if role not in ("member", "guest"):
+        raise ApiError(400, "Chọn người nhà hoặc khách.")
+    until = expiry(body) if role == "guest" else None
+    try:
+        new = app.run("INSERT INTO users(name,role,pw,expires) VALUES(?,?,?,?)", name, role,
+                      hash_password(password(body)), until).lastrowid
+    except sqlite3.IntegrityError:
+        raise ApiError(409, "Tên này đã có người dùng.")
+    app.log(user["name"], "thêm tài khoản " + name)
+    return {"id": new}
+
+
+def other_user(app, user, user_id):
+    need_owner(user)
+    row = app.one("SELECT * FROM users WHERE id=?", user_id)
+    if not row:
+        raise ApiError(404, "Không tìm thấy người này.")
+    if row["role"] == "owner":
+        raise ApiError(400, "Không đổi được quyền của chủ nhà.")
+    return row
+
+
+def api_user_edit(app, h, user, body, user_id):
+    row = other_user(app, user, user_id)
+    if type(body.get("disabled")) is bool:
+        app.run("UPDATE users SET disabled=? WHERE id=?", int(body["disabled"]), user_id)
+        if body["disabled"]:
+            app.run("DELETE FROM sessions WHERE user_id=?", user_id)
+        app.log(user["name"], ("khóa" if body["disabled"] else "mở lại") + " tài khoản " + row["name"])
+    if "hours" in body and row["role"] == "guest":
+        app.run("UPDATE users SET expires=? WHERE id=?", expiry(body), user_id)
+        app.log(user["name"], "gia hạn cho " + row["name"])
+    if "password" in body:
+        app.run("UPDATE users SET pw=?, totp=NULL WHERE id=?", hash_password(password(body)), user_id)
+        app.run("DELETE FROM sessions WHERE user_id=?", user_id)
+        app.log(user["name"], "đặt lại mật khẩu cho " + row["name"])
+    return {}
+
+
+def api_user_delete(app, h, user, body, user_id):
+    row = other_user(app, user, user_id)
+    app.run("DELETE FROM users WHERE id=?", user_id)
+    app.log(user["name"], "xóa tài khoản " + row["name"])
+    return {}
+
+
+def api_grant(app, h, user, body, user_id):
+    row = other_user(app, user, user_id)
+    level, device_id = body.get("level"), body.get("device")
+    if level not in ("none", "view", "control") or type(device_id) is not int:
+        raise ApiError(400, "Quyền không hợp lệ.")
+    d = app.device(user, device_id)
+    if level == "none":
+        app.run("DELETE FROM grants WHERE user_id=? AND device_id=?", user_id, device_id)
+    else:
+        app.run("INSERT OR REPLACE INTO grants VALUES(?,?,?)", user_id, device_id, int(level == "control"))
+    label = {"none": "bỏ quyền", "view": "cho xem", "control": "cho điều khiển"}[level]
+    app.log(user["name"], "%s %s: %s" % (label, d["name"], row["name"]))
+    return {}
+
+
+def api_log(app, h, user, body):
+    need_owner(user)
+    return {"log": [dict(r) for r in app.all("SELECT at,who,what FROM log ORDER BY id DESC LIMIT 100")]}
+
+
+# (phuong thuc, duong dan, ham, can dang nhap)
+ROUTES = [
+    ("GET", r"/api/status", api_status, False),
+    ("POST", r"/api/setup", api_setup, False),
+    ("POST", r"/api/login", api_login, False),
+    ("POST", r"/api/logout", api_logout, True),
+    ("POST", r"/api/me/password", api_my_password, True),
+    ("POST", r"/api/me/totp/new", api_totp_new, True),
+    ("POST", r"/api/me/totp", api_totp_set, True),
+    ("GET", r"/api/devices", api_devices, True),
+    ("POST", r"/api/devices/(\d{1,9})/set", api_device_set, True),
+    ("POST", r"/api/devices/(\d{1,9})/delete", api_device_delete, True),
+    ("POST", r"/api/devices/(\d{1,9})", api_device_edit, True),
+    ("POST", r"/api/cameras", api_camera_add, True),
+    ("GET", r"/api/esps", api_esps, True),
+    ("POST", r"/api/esps", api_esp_pair, True),
+    ("POST", r"/api/esps/([a-z]{2,4}-[0-9a-f]{12})", api_esp_edit, True),
+    ("POST", r"/api/esps/([a-z]{2,4}-[0-9a-f]{12})/delete", api_esp_delete, True),
+    ("GET", r"/api/users", api_users, True),
+    ("POST", r"/api/users", api_user_add, True),
+    ("POST", r"/api/users/(\d{1,9})", api_user_edit, True),
+    ("POST", r"/api/users/(\d{1,9})/delete", api_user_delete, True),
+    ("POST", r"/api/users/(\d{1,9})/grant", api_grant, True),
+    ("GET", r"/api/log", api_log, True),
+]
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version, sys_version = "Nha", ""
+    timeout = 40
+    app = None
+
+    def log_message(self, *args):
+        pass
+
+    def client_ip(self):
+        return self.client_address[0]
+
+    def token(self):
+        kind, _, value = self.headers.get("Authorization", "").partition(" ")
+        return value.strip() if kind == "Bearer" else ""
+
+    def send(self, status, data, ctype="application/json; charset=utf-8", headers=()):
+        if isinstance(data, dict):
+            data = json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in headers:
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.handle_request("GET")
+
+    def do_POST(self):
+        self.handle_request("POST")
+
+    def handle_request(self, method):
+        try:
+            url = urlparse(self.path)
+            if method == "GET" and url.path == "/":
+                return self.send(200, HELLO.encode(), "text/plain; charset=utf-8")
+            if method == "POST" and url.path == "/esp/sync":
+                return self.esp_sync()
+            body = self.read_body() if method == "POST" else {}
+            user = self.app.user_for(self.token())
+            frame = re.fullmatch(r"/api/cameras/(\d{1,9})/frame", url.path)
+            if method == "GET" and frame:
+                if not user:
+                    raise ApiError(401, "Bạn cần đăng nhập.")
+                return self.send_frame(user, int(frame.group(1)), parse_qs(url.query))
+            for verb, pattern, func, login in ROUTES:
+                match = re.fullmatch(pattern, url.path) if verb == method else None
+                if match:
+                    if login and not user:
+                        raise ApiError(401, "Bạn cần đăng nhập.")
+                    return self.send(200, func(self.app, self, user, body, *(int(g) if g.isdigit() else g for g in match.groups())))
+            raise ApiError(404, "Không có trang này.")
+        except ApiError as e:
+            self.send(e.status, dict(e.extra, error=e.message))
+        except (ConnectionError, socket.timeout):
+            self.close_connection = True
+
+    def esp_sync(self):
+        """Mach ESP goi vao day, khong dung tai khoan nguoi dung ma ky bang khoa rieng cua mach."""
+        data = self.read_bytes()
+        eid, stamp = self.headers.get("X-Nha-Id", ""), self.headers.get("X-Nha-Time", "")
+        key = self.app.esp.verify(eid, stamp, self.headers.get("X-Nha-Sign", ""), data)
+        if not key:
+            raise ApiError(401, "Khóa của mạch không đúng.", time=esp.now_ms())
+        body = self.parse(data)
+        out = json.dumps(self.app.esp.sync(eid, body, self.client_ip()), ensure_ascii=False).encode()
+        self.send(200, out, headers=[("X-Nha-Sign", esp.sign_reply(key, stamp, out))])
+
+    def read_bytes(self):
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            size = -1
+        if not 0 <= size <= MAX_BODY:
+            self.close_connection = True
+            raise ApiError(413, "Dữ liệu gửi lên không hợp lệ.")
+        return self.rfile.read(size)
+
+    def read_body(self):
+        return self.parse(self.read_bytes())
+
+    def parse(self, data):
+        try:
+            body = json.loads(data or b"{}")
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise ApiError(400, "Dữ liệu gửi lên không hợp lệ.")
+        return body
+
+    def send_frame(self, user, device_id, query):
+        """Moi khung hinh la mot yeu cau rieng, nen bo quyen la mat hinh ngay."""
+        d = self.app.device(user, device_id)
+        if d["kind"] != "camera":
+            raise ApiError(404, "Không tìm thấy camera.")
+        try:
+            after = int(query.get("after", ["0"])[0])
+        except ValueError:
+            after = 0
+        url = self.app.esp.camera_url(d["esp"], d["ch"]) if d["esp"] else d["url"]
+        if not url:
+            raise ApiError(503, "Camera đang mất kết nối.")
+        if url.startswith("sim:"):
+            url = self.app.sim_base + url[4:]
+        seq, jpeg = self.app.hub.get(url).wait_frame(after, 8)
+        if jpeg is None:
+            raise ApiError(503, "Không nhận được hình từ camera.")
+        # Kiem tra lai: quyen co the da bi bo trong luc cho khung hinh.
+        user = self.app.user_for(self.token())
+        if not user:
+            raise ApiError(401, "Bạn cần đăng nhập.")
+        self.app.device(user, device_id)
+        self.send(200, jpeg, "image/jpeg", [("X-Seq", str(seq))])
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # Tren Windows, SO_REUSEADDR cho hai may chu cung giu mot cong.
+    allow_reuse_address = os.name != "nt"
+
+
+def make_server(app, host, port):
+    return Server((host, port), type("AppHandler", (Handler,), {"app": app}))
+
+
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))  # UDP: chi hoi he dieu hanh, khong gui goi nao
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Máy chủ nhà - bản thử")
+    ap.add_argument("--cong", type=int, default=8080, help="cổng web, mặc định 8080")
+    ap.add_argument("--chi-may-nay", action="store_true", help="chỉ mở được trên chính máy này")
+    args = ap.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    os.makedirs(os.path.join(HERE, "du_lieu"), exist_ok=True)
+    app = App(os.path.join(HERE, "du_lieu", "nha.db"))
+    try:
+        server = make_server(app, "127.0.0.1" if args.chi_may_nay else "0.0.0.0", args.cong)
+    except OSError:
+        sys.exit("Cổng %d đang được dùng. Thử: python server.py --cong 8090" % args.cong)
+    print("\n  MÁY CHỦ NHÀ (bản thử) đang chạy\n")
+    print("  Trên máy này:            http://localhost:%d" % args.cong)
+    ip = None if args.chi_may_nay else lan_ip()
+    if ip:
+        print("  Nhập vào app iPhone:     http://%s:%d" % (ip, args.cong))
+    if app.setup_code:
+        print("\n  Mã cài đặt lần đầu:      %s" % app.setup_code)
+    print("\n  Bấm Ctrl+C để dừng.\n", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Đã dừng.")
+
+
+if __name__ == "__main__":
+    main()

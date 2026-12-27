@@ -1,0 +1,171 @@
+"""Cac mach ESP: moi mach mot khoa rieng. Giao thuc: docs/esp-protocol.md."""
+import base64
+import hashlib
+import hmac
+import re
+import threading
+import time
+
+ID = re.compile(r"[a-z]{2,4}-[0-9a-f]{12}")
+CHANNEL = re.compile(r"[a-z0-9_]{1,16}")
+PATH = re.compile(r"/[A-Za-z0-9/_.-]{0,60}")
+SKEW_MS = 120 * 1000
+HOLD = 20        # giu yeu cau cua mach toi da 20 giay de cho lenh
+ONLINE = 45      # khong nghe tin qua 45 giay la mat ket noi
+CONFIRM = 6      # cho mach bao da lam xong lenh
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def key_bytes(text):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", text):
+        return None
+    return base64.urlsafe_b64decode(text + "=")
+
+
+def _mac(key, text):
+    return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
+
+
+def sign_request(key, eid, stamp, body):
+    return _mac(key, "%s|%s|%s" % (eid, stamp, hashlib.sha256(body).hexdigest()))
+
+
+def sign_reply(key, stamp, body):
+    return _mac(key, "r|%s|%s" % (stamp, hashlib.sha256(body).hexdigest()))
+
+
+def camera_token(key):
+    return _mac(key, "camera")[:32]
+
+
+class Live:
+    def __init__(self, start):
+        self.stamp = start      # dau thoi gian lon nhat da nhan, chong phat lai
+        self.seen = None
+        self.ip = None
+        self.channels = {}
+        self.want = {}
+        self.turn = 0           # so lan mach da bao trang thai
+
+
+class EspHub:
+    def __init__(self, app):
+        self.app = app
+        self.cond = threading.Condition()
+        self.live = {}
+        self.start = now_ms()   # sau khi khoi dong lai, khong nhan yeu cau cu
+
+    def _get(self, eid):
+        return self.live.setdefault(eid, Live(self.start))
+
+    def forget(self, eid):
+        with self.cond:
+            old = self.live.pop(eid, None)
+            if old:             # giu dau thoi gian, bo het phan con lai
+                self.live[eid] = Live(old.stamp)
+            self.cond.notify_all()
+
+    def verify(self, eid, stamp, sign, body):
+        row = self.app.one("SELECT key FROM esps WHERE id=?", eid) if ID.fullmatch(eid) else None
+        if not row or not re.fullmatch(r"[0-9]{13}", stamp):
+            return None
+        key = key_bytes(row["key"])
+        if not hmac.compare_digest(sign_request(key, eid, stamp, body).encode(), sign.encode()):
+            return None
+        with self.cond:
+            live = self._get(eid)
+            if int(stamp) <= live.stamp or abs(int(stamp) - now_ms()) > SKEW_MS:
+                return None
+            live.stamp = int(stamp)
+        return key
+
+    def _clean(self, body):
+        """Chi giu cac kenh dung dinh dang."""
+        out = {}
+        items = body.get("ch")
+        for c in (items if isinstance(items, list) else [])[:16]:
+            if not isinstance(c, dict) or c.get("kind") not in ("camera", "switch", "lock", "sensor"):
+                continue
+            cid, state, name = c.get("id"), c.get("state", ""), c.get("name", "")
+            if not (isinstance(cid, str) and CHANNEL.fullmatch(cid) and isinstance(state, str) and isinstance(name, str)):
+                continue
+            if c["kind"] in ("switch", "lock") and state not in ("on", "off"):
+                continue
+            port, path = c.get("port", 81), c.get("path", "/stream")
+            if c["kind"] == "camera" and not (type(port) is int and 0 < port < 65536
+                                               and isinstance(path, str) and PATH.fullmatch(path)):
+                continue
+            out[cid] = {"kind": c["kind"], "state": state[:40], "name": name.strip()[:40], "port": port, "path": path}
+        return out
+
+    def sync(self, eid, body, ip):
+        channels = self._clean(body)
+        fw = body.get("fw")
+        with self.app.lock:
+            row = self.app.one("SELECT * FROM esps WHERE id=?", eid)
+            if not row:
+                return {"time": now_ms(), "set": {}, "name": ""}
+            self.app.run("UPDATE esps SET fw=?, seen=? WHERE id=?",
+                         fw[:20] if isinstance(fw, str) else "", int(time.time()), eid)
+            for cid, c in channels.items():
+                name = row["name"] if len(channels) == 1 else c["name"] or cid
+                self.app.run("INSERT OR IGNORE INTO devices(name,kind,room,state,esp,ch) VALUES(?,?,?,?,?,?)",
+                             name, c["kind"], row["room"], c["state"], eid, cid)
+                self.app.run("UPDATE devices SET state=?, kind=? WHERE esp=? AND ch=? AND (state<>? OR kind<>?)",
+                             c["state"], c["kind"], eid, cid, c["state"], c["kind"])
+        with self.cond:
+            live = self._get(eid)
+            live.seen, live.ip, live.channels = time.monotonic(), ip, channels
+            live.turn += 1
+            turn = live.turn
+            self.cond.notify_all()
+            if body.get("wait") is True:
+                self.cond.wait_for(lambda: live.want or live.turn != turn or self.live.get(eid) is not live, HOLD)
+            # Lenh chi giao mot lan, cho lan goi moi nhat.
+            commands = dict(live.want) if live.turn == turn else {}
+            if commands:
+                live.want.clear()
+        key = key_bytes(row["key"])
+        return {"time": now_ms(), "set": commands, "name": row["name"], "cam": camera_token(key)}
+
+    def online(self, eid, channel=None):
+        with self.cond:
+            live = self.live.get(eid)
+            return bool(live and live.seen is not None and time.monotonic() - live.seen < ONLINE
+                        and (channel is None or channel in live.channels))
+
+    def ip(self, eid):
+        with self.cond:
+            live = self.live.get(eid)
+            return live.ip if live else None
+
+    def command(self, eid, channel, on):
+        """Gui lenh va cho mach bao da lam. Mach khong tra loi thi huy lenh, khong de lam muon."""
+        if not self.online(eid, channel):
+            return False
+        goal = "on" if on else "off"
+        with self.cond:
+            live = self.live[eid]
+            turn = live.turn
+            live.want[channel] = on
+            self.cond.notify_all()
+            done = self.cond.wait_for(
+                lambda: live.turn > turn and live.channels.get(channel, {}).get("state") == goal
+                and channel not in live.want, CONFIRM)
+            if not done:
+                live.want.pop(channel, None)
+            return done
+
+    def camera_url(self, eid, channel):
+        if not self.online(eid, channel):
+            return None
+        row = self.app.one("SELECT key FROM esps WHERE id=?", eid)
+        with self.cond:
+            live = self.live.get(eid)
+            c = live and live.channels.get(channel)
+            if not row or not c or c["kind"] != "camera":
+                return None
+            return "http://%s:%d%s?t=%s" % (live.ip, c["port"], c["path"], camera_token(key_bytes(row["key"])))
