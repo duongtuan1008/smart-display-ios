@@ -177,7 +177,7 @@ final class NhaStore: ObservableObject {
     @Published var addressText = UserDefaults.standard.string(forKey: "home.server") ?? ""
     private(set) var api: NhaAPI?
 
-    struct Status: Decodable { var setup: Bool; var user: NhaUser? }
+    struct Status: Decodable { var setup: Bool; var user: NhaUser?; var lan: String? }
     struct Token: Decodable { var token: String }
     private struct Devices: Decodable { var devices: [NhaDevice] }
 

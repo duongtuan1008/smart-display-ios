@@ -103,6 +103,10 @@ class Test(unittest.TestCase):
     def test_setup_once(self):
         self.assertEqual(self.client().call("/api/setup", {"code": "x", "name": "ke xau", "password": PW})[0], 409)
 
+    def test_lan_address_for_owner_only(self):
+        self.assertIn("lan", self.owner.call("/api/status")[1])
+        self.assertNotIn("lan", self.client().call("/api/status")[1])
+
     def test_everything_needs_login(self):
         c = self.client()
         for path in ("/api/devices", "/api/users", "/api/log", "/api/cameras/1/frame"):

@@ -164,9 +164,16 @@ final class NhaBle: NSObject, ObservableObject {
         do {
             if i.needsWifi {
                 step = .sending("Mạch đang nối WiFi…")
-                let j: Joined = try await command(["c": "wifi", "ssid": ssid, "pass": pass, "server": api.base.absoluteString], seconds: 40)
+                // App có thể đang vào qua địa chỉ https từ xa; mạch thì luôn dùng địa chỉ trong nhà.
+                var server = api.base.absoluteString
+                if api.base.scheme == "https" {
+                    let s: NhaStore.Status = try await api.get("status")
+                    guard let lan = s.lan else { step = .details; error = "Máy chủ chưa cho biết địa chỉ trong nhà. Cập nhật máy chủ rồi thử lại."; return }
+                    server = lan
+                }
+                let j: Joined = try await command(["c": "wifi", "ssid": ssid, "pass": pass, "server": server], seconds: 40)
                 guard j.wifi else { step = .details; error = "Mạch không vào được WiFi. Kiểm tra mật khẩu, và chọn WiFi 2.4 GHz."; return }
-                guard j.server else { step = .details; error = "Mạch vào được WiFi nhưng không thấy máy chủ \(store.addressText)."; return }
+                guard j.server else { step = .details; error = "Mạch vào được WiFi nhưng không thấy máy chủ \(server)."; return }
             }
             step = .sending("Đang thêm vào nhà…")
             _ = try await api.raw("esps", ["id": i.id, "key": i.key, "name": name, "room": room])

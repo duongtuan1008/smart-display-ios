@@ -266,7 +266,12 @@ def public_user(user):
 
 
 def api_status(app, h, user, body):
-    return {"setup": app.setup_code is not None, "user": public_user(user) if user else None}
+    out = {"setup": app.setup_code is not None, "user": public_user(user) if user else None}
+    if user and user["role"] == "owner":
+        # Mach ESP luon noi thang trong WiFi nha, ke ca khi app dang vao tu xa.
+        ip = lan_ip()
+        out["lan"] = "http://%s:%d" % (ip, h.server.server_address[1]) if ip else None
+    return out
 
 
 def api_setup(app, h, user, body):
