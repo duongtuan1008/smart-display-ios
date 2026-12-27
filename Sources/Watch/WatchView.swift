@@ -104,7 +104,7 @@ struct WatchView: View {
                 if mapsKey.isEmpty && !demo { provider = .apple }
                 nav.ble = ble
                 taskStore.ble = ble
-                ble.onTaskDone = { id, done in Task { await taskStore.markDone(id: id, done: done) } }
+                ble.onTaskDone = { id, done in Task { await taskStore.markDone(id: id, done: done); await taskStore.sendToWatch() } }
                 ble.onNeedTasks = { Task { await taskStore.sendToWatch() } }
                 notionToken = Keychain.get(TaskStore.notionTokenAccount) ?? ""
                 notionDB = UserDefaults.standard.string(forKey: TaskStore.notionDBKey) ?? ""
