@@ -54,15 +54,15 @@ struct WatchView: View {
                         noteCard
                         geminiCard
                     }
-                    Text("SmartWatch · Bluetooth, đồng hồ không cần WiFi")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .padding(.vertical, 8)
+                    Text("SMARTWATCH LINK · BLE · KHÔNG CẦN WIFI")
+                        .font(Tech.mono(10, .bold))
+                        .foregroundColor(Tech.cyan.opacity(0.55))
+                        .padding(.vertical, 10)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
             }
-            .background(Color.backdrop.ignoresSafeArea())
+            .background(TechBackground())
             .navigationTitle("Đồng hồ")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -73,7 +73,7 @@ struct WatchView: View {
                 if let p = ble.progress {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Đang gửi \(Int(p * 100))%").font(.subheadline.bold())
-                        ProgressView(value: p).tint(.accentCyan)
+                        ProgressView(value: p).tint(Tech.cyan)
                     }
                     .padding(14)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -133,51 +133,61 @@ struct WatchView: View {
     // MARK: đầu trang
 
     private var header: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16).fill(Color.black)
-                RoundedRectangle(cornerRadius: 16).stroke(Color.accentCyan.opacity(0.6), lineWidth: 2)
-                VStack(spacing: 2) {
-                    Text(Date(), style: .time).font(.system(size: 14, weight: .bold, design: .rounded))
-                    Image(systemName: "applewatch").font(.caption2).foregroundColor(.accentCyan)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 16) {
+                ZStack {
+                    RadarRing(spinning: ble.state == .scanning || ble.state == .connecting, connected: connected)
+                    Circle().fill(Color.black).padding(12)
+                    VStack(spacing: 1) {
+                        Text(Date(), style: .time).font(Tech.mono(13, .bold)).foregroundColor(.white)
+                        Text("S3").font(Tech.mono(9, .bold)).foregroundColor(Tech.cyan)
+                    }
                 }
-                .foregroundColor(.white)
+                .frame(width: 86, height: 86)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("THIẾT BỊ").font(Tech.mono(10, .bold)).foregroundColor(Tech.cyan.opacity(0.8))
+                    Text(connected ? (demo ? "SmartWatch-1EA6" : ble.watchName) : "SmartWatch S3")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    HStack(spacing: 6) {
+                        Circle().fill(statusColor).frame(width: 8, height: 8)
+                            .shadow(color: statusColor, radius: 4)
+                        Text(statusText).font(.footnote).foregroundColor(.white.opacity(0.75))
+                    }
+                }
+                Spacer(minLength: 0)
             }
-            .frame(width: 64, height: 64)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(connected ? (demo ? "SmartWatch-1EA6" : ble.watchName) : "SmartWatch S3")
-                    .font(.title3.bold())
-                HStack(spacing: 6) {
-                    Circle().fill(statusColor).frame(width: 8, height: 8)
-                    Text(statusText).font(.subheadline).foregroundColor(.secondary)
+            HStack(spacing: 6) {
+                HUDChip(text: "Bluetooth LE", symbol: "dot.radiowaves.left.and.right")
+                HUDChip(text: "Không cần WiFi", symbol: "wifi.slash", color: Tech.lime)
+                Spacer(minLength: 0)
+                if connected {
+                    Button { ble.disconnect() } label: {
+                        Text("NGẮT").font(Tech.mono(11, .bold))
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 1))
+                            .foregroundColor(.white.opacity(0.8))
+                    }
+                } else {
+                    Button { ble.scan() } label: {
+                        Text(ble.state == .scanning ? "ĐANG QUÉT" : "QUÉT")
+                            .font(Tech.mono(11, .bold))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(Tech.accent, in: Capsule())
+                            .foregroundColor(.black)
+                            .shadow(color: Tech.cyan.opacity(0.5), radius: 8)
+                    }
+                    .disabled(ble.state == .scanning || ble.state == .off)
                 }
-            }
-            Spacer()
-            if connected {
-                Button { ble.disconnect() } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title2).foregroundColor(.secondary)
-                }
-            } else {
-                Button { ble.scan() } label: {
-                    Text(ble.state == .scanning ? "Đang tìm" : "Tìm")
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Color.accentCyan, in: Capsule())
-                        .foregroundColor(.black)
-                }
-                .disabled(ble.state == .scanning || ble.state == .off)
             }
         }
         .padding(16)
-        .background(
-            LinearGradient(colors: [Color.accentCyan.opacity(0.28), Color.panel],
-                           startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 22)
-        )
+        .glassPanel(radius: 24)
     }
 
     private var statusColor: Color {
-        if connected { return .green }
+        if connected { return Tech.lime }
         switch ble.state {
         case .off: return .red
         case .scanning, .connecting: return .orange
@@ -196,7 +206,7 @@ struct WatchView: View {
     }
 
     private var devicesCard: some View {
-        Card(title: "Đồng hồ tìm thấy", symbol: "dot.radiowaves.left.and.right", tint: .accentCyan) {
+        Card(title: "Đồng hồ tìm thấy", symbol: "dot.radiowaves.left.and.right", tint: Tech.cyan) {
             if ble.found.isEmpty {
                 Text("Trên đồng hồ mở app Bluetooth, rồi bấm Tìm. Lần sau app tự nối lại.")
                     .font(.subheadline).foregroundColor(.secondary)
@@ -204,7 +214,7 @@ struct WatchView: View {
             ForEach(ble.found, id: \.identifier) { p in
                 Button { ble.connect(p) } label: {
                     HStack {
-                        Image(systemName: "applewatch").foregroundColor(.accentCyan)
+                        Image(systemName: "applewatch").foregroundColor(Tech.cyan)
                         Text(p.name ?? "SmartWatch").foregroundColor(.white)
                         Spacer()
                         Image(systemName: "chevron.right").foregroundColor(.secondary)
@@ -577,17 +587,21 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
-                    .font(.subheadline.bold())
-                    .foregroundColor(.white)
-                    .frame(width: 30, height: 30)
-                    .background(tint, in: RoundedRectangle(cornerRadius: 8))
-                Text(title).font(.headline)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(tint)
+                    .frame(width: 28, height: 28)
+                    .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.5), lineWidth: 1))
+                    .shadow(color: tint.opacity(0.5), radius: 6)
+                Text(title.uppercased()).font(Tech.mono(13, .bold)).foregroundColor(.white)
+                Spacer()
+                Rectangle().fill(tint.opacity(0.6)).frame(width: 18, height: 2)
             }
             content
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.panel, in: RoundedRectangle(cornerRadius: 20))
+        .glassPanel(radius: 20, glow: tint)
     }
 }
 
@@ -599,17 +613,21 @@ struct QuickTile: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: symbol)
-                    .font(.title3)
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(.white)
-                    .frame(width: 40, height: 40)
-                    .background(color, in: Circle())
-                Text(title).font(.subheadline.bold()).foregroundColor(.white)
+                    .frame(width: 42, height: 42)
+                    .background(
+                        LinearGradient(colors: [color, color.opacity(0.45)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 12)
+                    )
+                    .shadow(color: color.opacity(0.6), radius: 8)
+                Text(title).font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundColor(.white)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.panel, in: RoundedRectangle(cornerRadius: 18))
+            .glassPanel(radius: 18, glow: color)
         }
         .buttonStyle(.plain)
     }
@@ -638,7 +656,13 @@ struct ScreenPreview: View {
         .aspectRatio(4.0 / 3.0, contentMode: .fit)
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Tech.cyan.opacity(0.35), lineWidth: 1))
+        .overlay(alignment: .topLeading) {
+            Text("320×240").font(Tech.mono(9, .bold)).foregroundColor(Tech.cyan.opacity(0.8))
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .background(Color.black.opacity(0.6), in: Capsule())
+                .padding(8)
+        }
     }
 }
 
@@ -653,8 +677,9 @@ struct PrimaryButton: View {
                 .font(.subheadline.bold())
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background(Color.accentCyan, in: RoundedRectangle(cornerRadius: 12))
+                .background(Tech.accent, in: RoundedRectangle(cornerRadius: 12))
                 .foregroundColor(.black)
+                .shadow(color: Tech.cyan.opacity(0.45), radius: 10)
         }
         .buttonStyle(.plain)
     }
@@ -671,7 +696,8 @@ struct SecondaryButton: View {
                 .font(.subheadline.bold())
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Tech.cyan.opacity(0.35), lineWidth: 1))
                 .foregroundColor(.white)
         }
         .buttonStyle(.plain)
@@ -688,8 +714,9 @@ struct Bubble: View {
             Text(text)
                 .font(.callout)
                 .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(mine ? Color.accentCyan.opacity(0.9) : Color.white.opacity(0.1),
+                .background(mine ? AnyShapeStyle(Tech.accent) : AnyShapeStyle(Color.white.opacity(0.08)),
                             in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(mine ? Color.clear : Tech.violet.opacity(0.4), lineWidth: 1))
                 .foregroundColor(mine ? .black : .white)
             if !mine { Spacer(minLength: 40) }
         }

@@ -13,7 +13,7 @@ struct SmartWatchApp: App {
         WindowGroup {
             WatchView()
                 .preferredColorScheme(.dark)
-                .accentColor(.accentCyan)
+                .accentColor(Tech.cyan)
         }
     }
 }
