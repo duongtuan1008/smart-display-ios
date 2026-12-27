@@ -25,11 +25,12 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <mbedtls/base64.h>
-#include <BLE2902.h>
 #include <BLEDevice.h>
+#if CONFIG_BLUEDROID_ENABLED && __has_include(<BLE2902.h>)
+#include <BLE2902.h>
+#define NEED_2902 1  // NimBLE tự thêm mục này
+#endif
 #include "nha_crypto.h"
-
-SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 // Đèn báo khi ghép. RGB = đèn WS2812 trên mạch. Sửa cho đúng mạch của bạn, vì phải đếm số lần đèn nháy để ghép.
 #ifndef LED_PIN
@@ -63,6 +64,8 @@ Relay relays[] = {{"r1", "switch", "Công tắc 1", 18, true, false}, {"r2", "sw
 #include <esp_camera.h>
 #include <esp_http_server.h>
 #endif
+
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 Preferences prefs;
 String devId, keyText, wifiName, wifiPass, serverUrl;
@@ -304,7 +307,9 @@ void startPairing() {
   BLEService *sv = bleServer->createService(PAIR_SERVICE);
   sv->createCharacteristic(PAIR_WRITE, BLECharacteristic::PROPERTY_WRITE)->setCallbacks(new PairWrite());
   notifyChar = sv->createCharacteristic(PAIR_NOTIFY, BLECharacteristic::PROPERTY_NOTIFY);
+#ifdef NEED_2902
   notifyChar->addDescriptor(new BLE2902());
+#endif
   sv->start();
   BLEAdvertising *ad = BLEDevice::getAdvertising();
   ad->addServiceUUID(PAIR_SERVICE);
