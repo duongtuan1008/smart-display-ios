@@ -78,6 +78,8 @@ class History:
             if self.up.get(d["id"], clock) is None:
                 self.notice("system", d["id"], "%s đã nối lại" % d["name"])
             self.up[d["id"]] = clock
+        elif self.app.esp.resting(d["esp"], d["ch"]):
+            self.up.pop(d["id"], None)
         elif self.up.get(d["id"]) is not None and clock - self.up[d["id"]] > GONE:
             self.up[d["id"]] = None
             self.notice("alert", d["id"], "%s mất kết nối" % d["name"])

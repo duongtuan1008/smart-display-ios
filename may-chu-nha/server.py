@@ -384,6 +384,8 @@ def api_devices(app, h, user, body):
             item = {k: d[k] for k in ("id", "name", "kind", "room", "state")}
             item.update(control=bool(level), sim=bool(d["sim"]), esp=bool(d["esp"]),
                         online=not d["esp"] or app.esp.online(d["esp"], d["ch"]))
+            if d["esp"]:
+                item["resting"] = app.esp.resting(d["esp"], d["ch"])
             f = app.one("SELECT * FROM features WHERE device_id=?", d["id"])
             if f:
                 item.update(look=f["look"], level=f["level"], steps=f["steps"])
@@ -800,7 +802,8 @@ class Handler(BaseHTTPRequestHandler):
             after = 0
         url = self.app.esp.camera_url(d["esp"], d["ch"]) if d["esp"] else d["url"]
         if not url:
-            raise ApiError(503, "Camera đang mất kết nối.")
+            raise ApiError(503, "Camera đang tắt. Bật Phát camera trên thiết bị để xem." if d["esp"] and self.app.esp.resting(d["esp"], d["ch"])
+                           else "Camera đang mất kết nối.")
         if url.startswith("sim:"):
             url = self.app.sim_base + url[4:]
         seq, jpeg = self.app.hub.get(url).wait_frame(after, 8)

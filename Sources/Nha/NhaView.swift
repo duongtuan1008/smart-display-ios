@@ -264,7 +264,7 @@ struct NhaStatusCard: View {
     @ObservedObject var store: NhaStore
 
     var body: some View {
-        let lost = store.devices.filter { !$0.online }.count
+        let lost = store.devices.filter(\.lost).count
         let high = store.devices.filter(\.outOfRange)
         let good = lost == 0 && high.isEmpty
         HStack(spacing: 14) {
@@ -489,7 +489,7 @@ struct NhaCameraCard: View {
                     }
                     Spacer()
                     Circle().fill(device.online ? Nha.green : Nha.dim).frame(width: 8, height: 8)
-                    Text(device.online ? "Trực tuyến" : "Mất kết nối").font(.footnote).foregroundColor(device.online ? Nha.green : Nha.dim)
+                    Text(device.online ? "Trực tuyến" : device.stateText).font(.footnote).foregroundColor(device.online ? Nha.green : Nha.dim)
                 }
                 .padding(14)
             }

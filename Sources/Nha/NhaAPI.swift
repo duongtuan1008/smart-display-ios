@@ -26,6 +26,9 @@ struct NhaDevice: Codable, Identifiable, Equatable {
     var sim: Bool
     var esp: Bool
     var online: Bool
+    /// Tắt có chủ ý (ví dụ camera trên đồng hồ chưa bật phát), không phải hỏng hay mất mạng.
+    var resting: Bool?
+    var lost: Bool { !online && resting != true }
     /// Kiểu do mạch tự báo: light, fan, pump…
     var look: String?
     /// Mức 1–100 nếu mạch chỉnh được, và số nấc nếu chỉ có vài nấc.
@@ -38,7 +41,7 @@ struct NhaDevice: Codable, Identifiable, Equatable {
     var isOn: Bool { state == "on" }
     var canSwitch: Bool { kind == "switch" || kind == "lock" }
     var stateText: String {
-        if !online { return "Mất kết nối" }
+        if !online { return lost ? "Mất kết nối" : "Đang tắt" }
         switch kind {
         case "lock": return isOn ? "Đang khóa" : "Đang mở"
         case "switch": return isOn ? "Đang bật" : "Đang tắt"

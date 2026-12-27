@@ -150,6 +150,14 @@ class EspHub:
             return bool(live and live.seen is not None and time.monotonic() - live.seen < ONLINE
                         and (channel is None or channel in live.channels))
 
+    def resting(self, eid, channel):
+        """Kenh tat co chu y chu khong phai mat ket noi: mach da bao bo kenh nay, hoac la dong ho (chi phat camera khi duoc bat)."""
+        if self.online(eid, channel):
+            return False
+        with self.cond:
+            live = self.live.get(eid)
+            return eid.startswith("sw-") or bool(live and live.seen is not None and channel not in live.channels)
+
     def ip(self, eid):
         with self.cond:
             live = self.live.get(eid)

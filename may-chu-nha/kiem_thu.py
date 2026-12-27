@@ -345,6 +345,21 @@ class Test(unittest.TestCase):
         self.assertEqual(vy.call(den + "/set", {"on": False})[0], 200)
         board.on = False
 
+    def test_watch_camera_off_is_not_lost(self):
+        watch = FakeEsp(self.port, "sw-0123456789ab", [{"id": "cam", "kind": "camera", "name": "Camera đồng hồ", "state": ""}])
+        self.owner.call("/api/esps", {"id": watch.eid, "key": watch.text, "name": "Đồng hồ", "room": ""})
+        def get():
+            return next(d for d in self.owner.call("/api/devices")[1]["devices"] if d["esp"])
+        watch.post(watch.body())
+        self.app.history.tick()
+        self.assertEqual((get()["online"], get()["resting"]), (True, False))
+        watch.post(b'{"fw":"3.2.0","ch":[]}')
+        self.assertEqual((get()["online"], get()["resting"]), (False, True))
+        self.app.history.up[get()["id"]] = time.monotonic() - 1000
+        self.app.history.tick()
+        self.assertEqual(self.owner.call("/api/notices")[1]["notices"], [])
+        self.assertEqual(self.owner.call("/api/cameras/%d/frame" % get()["id"])[0], 503)
+
     def test_camera_frames_ahead(self):
         cam = self.app.hub.get(self.app.sim_base + "/cua/stream")
         seq, _ = cam.wait_frame(0, 5)
