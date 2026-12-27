@@ -9,6 +9,7 @@ import time
 from urllib.parse import urlparse
 
 IDLE = 15
+AHEAD = 30       # app duoc hoi truoc toi da chung nay khung, de xem tu xa van du 20-30 hinh/giay
 FRESH = 3        # hinh moi hon chung nay giay thi dua ra ngay
 SLOW = 15        # camera cham: het gio cho ma hinh cuoi chua cu qua chung nay thi van dua hinh do
 MAX_FRAME = 2 * 1024 * 1024
@@ -58,7 +59,7 @@ class Camera:
                 now = time.monotonic()
                 # App co the hoi truoc vai khung hinh de xem tu xa muot hon.
                 # Nho hon nhieu nghia la may chu vua khoi dong lai va dem lai tu dau.
-                if self.jpeg is not None and (self.seq > after or self.seq < after - 8) and now - self.at < FRESH:
+                if self.jpeg is not None and (self.seq > after or self.seq < after - AHEAD) and now - self.at < FRESH:
                     return self.seq, self.jpeg
                 if now >= end:
                     return late_frame(self, now)
@@ -134,7 +135,7 @@ class PushCamera:
             self.cond.notify_all()          # danh thuc mach dang cho nguoi xem
             while True:
                 now = time.monotonic()
-                if self.jpeg is not None and (self.seq > after or self.seq < after - 8) and now - self.at < FRESH:
+                if self.jpeg is not None and (self.seq > after or self.seq < after - AHEAD) and now - self.at < FRESH:
                     return self.seq, self.jpeg
                 if now >= end:
                     return late_frame(self, now)

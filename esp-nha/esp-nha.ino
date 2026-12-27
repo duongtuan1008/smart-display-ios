@@ -53,7 +53,7 @@
 #endif
 #endif
 
-#define FW_VERSION "1.3"
+#define FW_VERSION "1.4"
 
 // ====== CHỨC NĂNG CỦA MẠCH ======
 // Mạch tự báo các dòng dưới đây cho máy chủ, app tự hiện đúng nút cho từng loại. Sửa cho đúng mạch của bạn:
@@ -484,6 +484,8 @@ void pairingLoop() {
 
 // ---------- Camera ----------
 #if BOARD != 1
+const framesize_t BIG = FRAMESIZE_VGA;
+
 bool startCamera() {
   camera_config_t c = {};
 #if BOARD == 2
@@ -500,7 +502,7 @@ bool startCamera() {
   c.pixel_format = PIXFORMAT_JPEG;
   c.jpeg_quality = 12;
   bool ram = psramFound();  // không có PSRAM thì chỉ đủ chỗ cho hình nhỏ
-  c.frame_size = ram ? FRAMESIZE_VGA : FRAMESIZE_QVGA;
+  c.frame_size = ram ? BIG : FRAMESIZE_QVGA;
   c.fb_count = ram ? 2 : 1;
   c.fb_location = ram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
   c.grab_mode = ram ? CAMERA_GRAB_LATEST : CAMERA_GRAB_WHEN_EMPTY;
@@ -512,6 +514,8 @@ esp_err_t streamHandler(httpd_req_t *req) {
   httpd_req_get_url_query_str(req, query, sizeof query);
   httpd_query_key_value(query, "t", t, sizeof t);
   if (!camToken[0] || !same(t, camToken)) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "khong co quyen");
+  sensor_t *cam = esp_camera_sensor_get();
+  if (cam && psramFound() && cam->status.framesize != BIG) cam->set_framesize(cam, BIG);
   httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=nha");
   while (true) {
     int64_t start = upMs();
@@ -523,7 +527,7 @@ esp_err_t streamHandler(httpd_req_t *req) {
     if (r == ESP_OK) r = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
     esp_camera_fb_return(fb);
     if (r != ESP_OK) return r;
-    int64_t rest = 80 - (upMs() - start);  // tối đa khoảng 12 hình/giây cho mạch đỡ nóng
+    int64_t rest = 33 - (upMs() - start);  // tối đa 30 hình/giây
     if (rest > 0) delay(rest);
   }
 }
@@ -650,11 +654,14 @@ bool syncOnce(bool wait) {
 // Gửi hình qua https tới khi không còn ai xem hoặc app vừa gửi lệnh. Trả về false nếu đường truyền hỏng.
 // Gửi trước vài khung rồi mới đọc trả lời, vì chờ từng khung một thì đường xa chỉ được 2-3 hình/giây.
 bool pushFrames() {
-  const int AHEAD = 4;
+  const int AHEAD = 8;
   String stamps[AHEAD], host;
   int port, sent = 0, answered = 0;
   splitUrl(remoteUrl, host, port);
   bool more = true;
+  // Đường ra Internet của mạch hẹp (bộ đệm gửi chỉ khoảng 6 KB), nên gửi hình nhỏ hơn để vẫn mượt.
+  sensor_t *cam = esp_camera_sensor_get();
+  if (cam && cam->status.framesize > FRAMESIZE_CIF) cam->set_framesize(cam, FRAMESIZE_CIF);
   while (more || answered < sent) {
     if (more && sent - answered < AHEAD) {
       int64_t start = upMs();
@@ -670,7 +677,7 @@ bool pushFrames() {
       esp_camera_fb_return(fb);
       if (!ok) { dropTls(); return false; }
       stamps[sent++ % AHEAD] = stamp;
-      int64_t rest = 80 - (upMs() - start);
+      int64_t rest = 33 - (upMs() - start);
       if (rest > 0) delay(rest);
       if (sent - answered < AHEAD && !tls->available()) continue;
     }

@@ -280,7 +280,7 @@ def public_user(user):
 
 
 def api_status(app, h, user, body):
-    out = {"v": 2, "setup": app.setup_code is not None, "user": public_user(user) if user else None}
+    out = {"v": 3, "setup": app.setup_code is not None, "user": public_user(user) if user else None}
     if user and user["role"] == "owner":
         # Mach ESP luon noi thang trong WiFi nha, ke ca khi app dang vao tu xa.
         ip = lan_ip()

@@ -371,7 +371,7 @@ final class NhaCamera: ObservableObject {
     func run(_ id: Int, _ store: NhaStore) async {
         guard let api = store.api else { return }
         (shown, asked, stopped, count, mark, last) = (0, 0, false, 0, Date(), .distantPast)
-        let lanes = store.serverVersion < 2 ? 1 : api.base.scheme == "https" ? 4 : 2
+        let lanes = store.serverVersion < 2 ? 1 : api.base.scheme != "https" ? 3 : store.serverVersion < 3 ? 4 : 10
         await withTaskGroup(of: Void.self) { group in
             for n in 0..<lanes { group.addTask { await self.lane(n, id, api, store) } }
         }
