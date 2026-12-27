@@ -53,7 +53,7 @@
 #endif
 #endif
 
-#define FW_VERSION "1.2"
+#define FW_VERSION "1.3"
 
 // ====== CHỨC NĂNG CỦA MẠCH ======
 // Mạch tự báo các dòng dưới đây cho máy chủ, app tự hiện đúng nút cho từng loại. Sửa cho đúng mạch của bạn:
@@ -72,6 +72,10 @@ Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 18, true, 0, fals
 #include "cam_bien.h"
 #else
 #define TYPE "cam"
+#if BOARD == 2
+#include <soc/rtc_cntl_reg.h>
+#include <soc/soc.h>
+#endif
 #include <esp_camera.h>
 #include <esp_http_server.h>
 #if BOARD == 2
@@ -714,7 +718,15 @@ void syncTask(void *) {
 }
 
 void setup() {
+#if BOARD == 2
+  // ESP32-CAM hay bị sụt áp trong tích tắc lúc bật sóng, làm mạch khởi động lại mãi.
+  // Tắt bộ canh sụt áp và chạy chậm lúc khởi động. Vẫn nên dùng nguồn 5V/2A.
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+  setCpuFrequencyMhz(80);
+#endif
   Serial.begin(115200);
+  Serial.println("\nKhởi động bản " FW_VERSION);
+  delay(300);  // chờ nguồn ổn định rồi mới bật sóng
 #if HAS_OUTPUTS
   startOutputs();
 #endif
@@ -726,6 +738,10 @@ void setup() {
   prefs.putInt("boots", boots);
 
   WiFi.mode(WIFI_STA);
+#if BOARD == 2
+  WiFi.setTxPower(WIFI_POWER_15dBm);
+#endif
+  Serial.println("Đã bật sóng WiFi.");
   loadIdentity();
   wifiName = prefs.getString("ssid", "");
   wifiPass = prefs.getString("pass", "");
@@ -738,6 +754,9 @@ void setup() {
   WiFi.setSleep(false);
   WiFi.begin(wifiName.c_str(), wifiPass.c_str());
 #if BOARD != 1
+#if BOARD == 2
+  setCpuFrequencyMhz(160);
+#endif
   cameraOk = startCamera();
   Serial.println(cameraOk ? "Camera sẵn sàng." : "Không mở được camera: kiểm tra cáp và nguồn 5V.");
   if (cameraOk) startStream();
