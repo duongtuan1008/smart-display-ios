@@ -17,7 +17,6 @@
 #endif
 
 #include <ArduinoJson.h>
-#include <HTTPClient.h>
 #include <Preferences.h>
 #include <WiFi.h>
 #include <esp_mac.h>
@@ -104,6 +103,56 @@ bool same(const String &a, const String &b) {
   uint8_t d = 0;
   for (size_t i = 0; i < a.length(); i++) d |= a[i] ^ b[i];
   return d == 0;
+}
+
+// Gọi máy chủ bằng HTTP. Tự viết gọn vì thư viện HTTPClient chiếm quá nhiều IRAM khi có cả camera và Bluetooth.
+// Trả về mã HTTP, hoặc -1 nếu không nối được hay trả lời dở dang.
+int httpCall(const char *method, const char *path, const String &headers, const String &body, String &reply, String &replySign, uint32_t waitMs) {
+  String host = serverUrl.substring(serverUrl.startsWith("http://") ? 7 : 0);
+  int port = 80, colon = host.indexOf(':');
+  if (colon > 0) { port = host.substring(colon + 1).toInt(); host.remove(colon); }
+  WiFiClient c;
+  if (!c.connect(host.c_str(), port, 5000)) return -1;
+  String q = String(method) + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n" + headers;
+  if (body.length()) q += "Content-Type: application/json\r\nContent-Length: " + String(body.length()) + "\r\n";
+  c.print(q + "\r\n" + body);
+  int64_t end = upMs() + waitMs;
+  String line;
+  int code = 0, length = -1;
+  while (true) {  // dòng trạng thái và các tiêu đề
+    int b = c.read();
+    if (b < 0) {
+      if (!c.connected() || upMs() > end) return -1;
+      delay(5);
+      continue;
+    }
+    if (b != '\n') {
+      if (b != '\r' && line.length() < 300) line += (char)b;
+      continue;
+    }
+    if (line.isEmpty()) break;
+    if (!code) {
+      code = line.substring(line.indexOf(' ') + 1).toInt();
+    } else {
+      int at = line.indexOf(':');
+      String name = line.substring(0, at), value = line.substring(at + 1);
+      name.toLowerCase();
+      value.trim();
+      if (name == "content-length") length = value.toInt();
+      if (name == "x-nha-sign") replySign = value;
+    }
+    line = "";
+  }
+  if (length < 0 || length > 4096) return -1;
+  reply = "";
+  reply.reserve(length);
+  while ((int)reply.length() < length) {
+    int b = c.read();
+    if (b >= 0) { reply += (char)b; continue; }
+    if (!c.connected() || upMs() > end) return -1;
+    delay(5);
+  }
+  return code;
 }
 
 void loadIdentity() {
@@ -223,11 +272,8 @@ void onCommand(JsonDocument &in) {
     while (WiFi.status() != WL_CONNECTED && upMs() < end) { updateLed(); delay(20); }
     bool ok = WiFi.status() == WL_CONNECTED, reach = false;
     if (ok) {
-      WiFiClient client;
-      HTTPClient http;
-      http.setConnectTimeout(5000);
-      if (http.begin(client, serverUrl + "/")) reach = http.GET() == 200;
-      http.end();
+      String reply, sig;
+      reach = httpCall("GET", "/", "", "", reply, sig, 5000) == 200;
     }
     out["wifi"] = ok;
     out["server"] = reach;
@@ -452,21 +498,10 @@ bool syncOnce(bool wait) {
   if (now <= lastStamp) now = lastStamp + 1;
   lastStamp = now;
   String stamp = String((long long)now);
-  WiFiClient client;
-  HTTPClient http;
-  http.setConnectTimeout(5000);
-  http.setTimeout(28000);
-  if (!http.begin(client, serverUrl + "/esp/sync")) return false;
-  const char *keep[] = {"X-Nha-Sign"};
-  http.collectHeaders(keep, 1);
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("X-Nha-Id", devId);
-  http.addHeader("X-Nha-Time", stamp);
-  http.addHeader("X-Nha-Sign", sign(devId + "|" + stamp + "|" + sha256(body)));
-  int code = http.POST(body);
-  String reply = code > 0 ? http.getString() : "";
-  String sig = http.header("X-Nha-Sign");
-  http.end();
+  String reply, sig;
+  int code = httpCall("POST", "/esp/sync",
+                      "X-Nha-Id: " + devId + "\r\nX-Nha-Time: " + stamp + "\r\nX-Nha-Sign: " + sign(devId + "|" + stamp + "|" + sha256(body)) + "\r\n",
+                      body, reply, sig, 28000);
   JsonDocument d;
   if (code == 401 && !deserializeJson(d, reply) && d["time"].is<int64_t>()) {
     clockOffset = d["time"].as<int64_t>() - upMs();
