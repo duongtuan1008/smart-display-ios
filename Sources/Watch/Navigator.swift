@@ -88,59 +88,113 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     @MainActor func search(_ text: String) async {
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        if q.lowercased().contains("goo.gl") || q.lowercased().contains("google.") {
+        message = nil
+        results = []
+        if PlaceLink.containsMapsLink(q) {
             await usePlaceLink(q)
             return
         }
-        let req = MKLocalSearch.Request()
-        req.naturalLanguageQuery = q
-        if let here = manager.location ?? lastLocation {
-            req.region = MKCoordinateRegion(center: here.coordinate, latitudinalMeters: 50_000, longitudinalMeters: 50_000)
-        }
-        do {
-            let res = try await MKLocalSearch(request: req).start()
-            results = res.mapItems.prefix(8).map {
-                Place(name: $0.name ?? q, detail: $0.placemark.title ?? "", coordinate: $0.placemark.coordinate)
-            }
-            if results.isEmpty { message = "Không tìm thấy \"\(q)\"." }
-        } catch {
-            message = "Không tìm thấy \"\(q)\". Thử tên khác hoặc dán link Google Maps."
+        let found = await findPlaces(q)
+        if found.isEmpty {
+            message = "Không tìm thấy \"\(q)\". Thử bớt số nhà, ghi rõ phường/quận, hoặc dán link chia sẻ từ Google Maps."
+        } else if found.count == 1 {
+            results = found
+            await choose(found[0])
+        } else {
+            results = found
         }
     }
 
-    /// Nhận link chia sẻ từ app Google Maps (maps.app.goo.gl/... hoặc google.com/maps/...).
+    /// Tìm địa chỉ/tên: Apple Maps trước, rồi bộ đọc địa chỉ của iPhone, rồi OpenStreetMap (tốt hơn cho địa chỉ Việt Nam).
+    @MainActor private func findPlaces(_ q: String) async -> [Place] {
+        let here = manager.location ?? lastLocation
+        let req = MKLocalSearch.Request()
+        req.naturalLanguageQuery = q
+        if let here {
+            req.region = MKCoordinateRegion(center: here.coordinate, latitudinalMeters: 200_000, longitudinalMeters: 200_000)
+        }
+        if let res = try? await MKLocalSearch(request: req).start(), !res.mapItems.isEmpty {
+            return res.mapItems.prefix(8).map {
+                Place(name: $0.name ?? q, detail: $0.placemark.title ?? "", coordinate: $0.placemark.coordinate)
+            }
+        }
+        if let marks = try? await CLGeocoder().geocodeAddressString(q), !marks.isEmpty {
+            let places = marks.compactMap { m -> Place? in
+                guard let c = m.location?.coordinate else { return nil }
+                let detail = [m.thoroughfare, m.subLocality, m.locality, m.administrativeArea].compactMap { $0 }.joined(separator: ", ")
+                return Place(name: m.name ?? q, detail: detail, coordinate: c)
+            }
+            if !places.isEmpty { return places }
+        }
+        return await Self.osmSearch(q, near: here?.coordinate)
+    }
+
+    /// Tìm trên OpenStreetMap (Nominatim), không cần khóa.
+    private static func osmSearch(_ q: String, near: CLLocationCoordinate2D?) async -> [Place] {
+        var comps = URLComponents(string: "https://nominatim.openstreetmap.org/search")!
+        comps.queryItems = [
+            URLQueryItem(name: "q", value: q),
+            URLQueryItem(name: "format", value: "jsonv2"),
+            URLQueryItem(name: "limit", value: "8"),
+            URLQueryItem(name: "countrycodes", value: "vn"),
+            URLQueryItem(name: "accept-language", value: "vi"),
+        ]
+        if let c = near {
+            comps.queryItems?.append(URLQueryItem(name: "viewbox", value: String(format: "%.3f,%.3f,%.3f,%.3f", c.longitude - 1, c.latitude + 1, c.longitude + 1, c.latitude - 1)))
+        }
+        guard let url = comps.url else { return [] }
+        var req = URLRequest(url: url, timeoutInterval: 12)
+        req.setValue("SmartWatchApp/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return arr.compactMap { o in
+            guard let lat = Double(o["lat"] as? String ?? ""), let lon = Double(o["lon"] as? String ?? "") else { return nil }
+            let full = o["display_name"] as? String ?? q
+            let name = (o["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? full.components(separatedBy: ",").first ?? q
+            return Place(name: name, detail: full, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon))
+        }
+    }
+
+    /// Nhận link / đoạn chia sẻ từ Google Maps (maps.app.goo.gl/..., google.com/maps/...).
+    /// Link rút gọn được mở ra; nếu link không có tọa độ thì tìm theo tên/địa chỉ trong link.
     @MainActor func usePlaceLink(_ text: String) async {
-        guard let start = text.range(of: "https://"),
-              let url = URL(string: String(text[start.lowerBound...]).components(separatedBy: .whitespacesAndNewlines)[0])
-        else { message = "Không đọc được link."; return }
-        var final = url.absoluteString
-        if let r = try? await URLSession.shared.data(from: url), let u = r.1.url { final = u.absoluteString }
-        final = final.removingPercentEncoding ?? final
-        guard let c = Self.coordinate(inGoogleURL: final) else {
-            message = "Link không có tọa độ. Trong Google Maps, chọn địa điểm rồi bấm Chia sẻ, Sao chép liên kết."
+        guard let url = PlaceLink.firstURL(in: text) else { message = "Không đọc được link."; return }
+        var finalURL = url.absoluteString
+        var body = ""
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        // Giả làm Safari trên iPhone để Google trả về trang có tọa độ thay vì trang mở app.
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        req.setValue("vi-VN,vi;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        if let (data, resp) = try? await URLSession.shared.data(for: req) {
+            if let u = resp.url { finalURL = u.absoluteString }
+            body = String(decoding: data.prefix(600_000), as: UTF8.self)
+        }
+        let name = PlaceLink.placeText(in: finalURL) ?? PlaceLink.placeText(in: url.absoluteString)
+        let pasted = PlaceLink.textOutsideLink(text)
+        if let c = PlaceLink.coordinate(in: finalURL) ?? PlaceLink.coordinate(in: url.absoluteString) ?? PlaceLink.coordinate(in: body) {
+            let title = name ?? (pasted.isEmpty ? "Điểm trong Google Maps" : pasted)
+            let p = Place(name: title, detail: String(format: "%.5f, %.5f", c.lat, c.lon),
+                          coordinate: CLLocationCoordinate2D(latitude: c.lat, longitude: c.lon))
+            results = [p]
+            await choose(p)
             return
         }
-        var name = "Điểm trong Google Maps"
-        if let r = final.range(of: "/place/") {
-            let rest = final[r.upperBound...]
-            name = String(rest.prefix { $0 != "/" }).replacingOccurrences(of: "+", with: " ")
+        // Không có tọa độ: tìm theo tên trong link hoặc chữ dán kèm.
+        for q in [name, pasted.isEmpty ? nil : pasted].compactMap({ $0 }) {
+            let found = await findPlaces(q)
+            if let first = found.first {
+                results = found
+                if found.count == 1 { await choose(first) }
+                return
+            }
         }
-        let p = Place(name: name, detail: String(format: "%.5f, %.5f", c.latitude, c.longitude), coordinate: c)
-        results = [p]
-        await choose(p)
+        message = body.isEmpty
+            ? "Không mở được link (mạng?). Thử lại, hoặc gõ tên địa điểm."
+            : "Link không có tọa độ. Trong Google Maps, chọn địa điểm, bấm Chia sẻ rồi Sao chép liên kết, hoặc gõ tên địa điểm."
     }
 
     static func coordinate(inGoogleURL s: String) -> CLLocationCoordinate2D? {
-        let patterns = [#"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)"#, #"[?&](?:q|ll|query|destination)=(-?\d+\.\d+),\s*(-?\d+\.\d+)"#, #"@(-?\d+\.\d+),(-?\d+\.\d+)"#]
-        for p in patterns {
-            if let re = try? NSRegularExpression(pattern: p),
-               let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
-               let a = Range(m.range(at: 1), in: s), let b = Range(m.range(at: 2), in: s),
-               let lat = Double(s[a]), let lon = Double(s[b]) {
-                return CLLocationCoordinate2D(latitude: lat, longitude: lon)
-            }
-        }
-        return nil
+        PlaceLink.coordinate(in: s).map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
     }
 
     @MainActor func choose(_ place: Place) async {

@@ -337,7 +337,7 @@ struct WatchView: View {
                 }
                 .pickerStyle(.segmented)
                 HStack {
-                    TextField("Tìm điểm đến hoặc dán link Google Maps", text: $navQuery)
+                    TextField("Tìm tên, địa chỉ hoặc dán link Google Maps", text: $navQuery)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { Task { await nav.search(navQuery) } }
                     Button { Task { await nav.search(navQuery) } } label: {
@@ -345,9 +345,9 @@ struct WatchView: View {
                     }
                 }
                 Button {
-                    Task { await nav.usePlaceLink(UIPasteboard.general.string ?? "") }
+                    Task { await nav.search(UIPasteboard.general.string ?? "") }
                 } label: {
-                    Label("Dán link chia sẻ từ Google Maps", systemImage: "doc.on.clipboard")
+                    Label("Dán link hoặc địa chỉ từ Google Maps", systemImage: "doc.on.clipboard")
                         .font(.footnote)
                 }
                 ForEach(nav.results) { place in

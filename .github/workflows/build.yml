@@ -23,6 +23,10 @@ jobs:
         run: |
           xcrun swiftc -O -o adpcm-check Sources/Watch/Voice.swift Tests/adpcm/main.swift
           ./adpcm-check
+      - name: Kiểm tra đọc link Google Maps
+        run: |
+          xcrun swiftc -O -o placelink-check Sources/Watch/PlaceLink.swift Tests/placelink/main.swift
+          ./placelink-check
       - name: Build (chưa ký)
         run: |
           xcodebuild -project SmartDisplay.xcodeproj -scheme SmartDisplay -configuration Release \
