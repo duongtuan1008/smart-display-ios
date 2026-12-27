@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import camera
 import camera_gia_lap
 import esp
+import sql_nha
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SESSION_DAYS = 30
@@ -113,6 +114,7 @@ class App:
         self.sim_base = "http://127.0.0.1:%d" % self.sim.server_address[1]
         self.hub = camera.Hub()
         self.esp = esp.EspHub(self)
+        self.sql = None
         self.setup_code = None
         if not self.one("SELECT 1 FROM users WHERE role='owner'"):
             self.setup_code = "%08d" % secrets.randbelow(10 ** 8)
@@ -381,7 +383,10 @@ def api_device_set(app, h, user, body, device_id):
         raise ApiError(400, "Thiết bị này không bật tắt được.")
     on = body["on"]
     if d["esp"]:
-        if not app.esp.command(d["esp"], d["ch"], on):
+        done = app.esp.command(d["esp"], d["ch"], on)
+        if app.sql:
+            app.sql.command(user, d, on, done)
+        if not done:
             raise ApiError(503, "%s không phản hồi. Kiểm tra nguồn và WiFi của mạch." % d["name"])
     else:
         app.run("UPDATE devices SET state=? WHERE id=?", "on" if on else "off", device_id)
@@ -752,6 +757,10 @@ def main():
     if app.setup_code:
         print("\n  Mã cài đặt lần đầu:      %s" % app.setup_code)
     print("\n  Bấm Ctrl+C để dừng.\n", flush=True)
+    app.sql = sql_nha.open_mirror(app, os.path.join(HERE, "du_lieu", "sql.json"))
+    if app.sql:
+        app.sql.start()
+        print("  Đang ghi dữ liệu quản lý sang SQL.\n", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

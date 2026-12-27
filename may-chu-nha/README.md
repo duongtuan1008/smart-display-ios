@@ -14,6 +14,14 @@ Chép thư mục này sang Pi rồi chạy `sh cai-raspberry-pi.sh`. Máy chủ 
 ## Xem từ mạng khác (4G, WiFi nơi khác)
 **Không mở cổng router tới máy chủ hay camera.** Tạo tài khoản chủ nhà trước, rồi chạy `sh mo-tu-xa.sh` trên Pi. Lệnh này cài Tailscale và bật Funnel: app vào nhà qua một địa chỉ HTTPS dạng `https://ten-may.ten-mang.ts.net`, iPhone không phải cài thêm gì. Ai biết địa chỉ cũng thấy được trang đăng nhập, nên hãy đặt mật khẩu dài và bật mã 6 số. Tắt: `sudo tailscale funnel reset`.
 
+## Ghi dữ liệu sang MariaDB/MySQL
+Trên Pi đã có cơ sở dữ liệu với các bảng `users, areas, devices, permissions, commands, sensors, readings, alerts`, chạy `sh noi-sql.sh`.
+- Máy chủ ghi sang SQL: người dùng, khu vực, thiết bị, quyền, lệnh bật tắt, số đo và cảnh báo. Mật khẩu và khóa của mạch không được ghi sang.
+- Sửa thiết bị, người, quyền thì làm trong app. Sửa thẳng trong SQL không đổi được quyền trong app và sẽ bị ghi đè.
+- Riêng ngưỡng `min_limit`, `max_limit` trong bảng `sensors` thì sửa trong SQL. Số đo vượt ngưỡng sẽ thêm một dòng vào `alerts`. Mặc định là ±1000000, tức chưa đặt ngưỡng.
+- Dòng có sẵn trong các bảng được giữ nguyên. Thiết bị mẫu không được ghi sang.
+- Kiểm thử: `kiem_thu_sql.py` (cần một cơ sở dữ liệu trống).
+
 ## Thêm mạch ESP thật
 1. Mở `esp-nha/esp-nha.ino` bằng Arduino IDE (gói esp32 bản **3.3.13**, thư viện ArduinoJson bản 7). Sửa dòng `#define BOARD`: 1 = công tắc rơ-le, 2 = ESP32-CAM AI Thinker, 3 = ESP32-S3 CAM. Chọn **Partition Scheme: Huge APP**. Nạp vào mạch.
 2. Cắm nguồn, đèn trên mạch chớp nhẹ mỗi 2 giây.
