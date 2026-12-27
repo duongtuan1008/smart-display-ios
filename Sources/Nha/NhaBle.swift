@@ -20,7 +20,9 @@ final class NhaBle: NSObject, ObservableObject {
         var name: String
         var nets: [String]?
         /// Đồng hồ chỉ dùng Bluetooth nên không nhận WiFi.
-        var needsWifi: Bool { !id.hasPrefix("sw-") }
+        /// Đồng hồ có camera phát qua WiFi thì tự báo cam = true.
+        var cam: Bool?
+        var needsWifi: Bool { !id.hasPrefix("sw-") || cam == true }
     }
     private struct Joined: Decodable { var wifi: Bool; var server: Bool }
     private struct Saved: Decodable { var ok: Bool }

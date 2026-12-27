@@ -64,10 +64,10 @@ struct NhaFoundView: View {
             Section {
                 Label("Đã liên kết \(esp?.name ?? "mạch")", systemImage: "checkmark.circle.fill").font(.headline).foregroundColor(Nha.green)
             }
-            if espID.hasPrefix("sw-") {
-                Text("Đồng hồ đã có trong Quản lý thiết bị.")
-            } else if let e = esp, let f = e.features, !f.isEmpty {
+            if let e = esp, let f = e.features, !f.isEmpty {
                 NhaFeatureSection(store: store, features: f, reload: load)
+            } else if espID.hasPrefix("sw-") {
+                Text("Đồng hồ đã có trong Quản lý thiết bị. Nếu đồng hồ có camera, bật chế độ phát trên đồng hồ thì camera sẽ tự hiện ở đây.")
             } else {
                 Section {
                     HStack(spacing: 12) {
