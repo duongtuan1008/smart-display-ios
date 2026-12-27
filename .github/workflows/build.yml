@@ -6,6 +6,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: ipa-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   ipa:
     runs-on: macos-15-intel
