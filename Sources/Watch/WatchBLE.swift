@@ -319,7 +319,7 @@ extension WatchBLE: CBCentralManagerDelegate {
         case .poweredOn:
             if state == .off { state = .idle }
             // Tự nối lại đồng hồ đã dùng lần trước.
-            if peripheral == nil {
+            if peripheral == nil, !paused {
                 if let p = central.retrieveConnectedPeripherals(withServices: [Self.service]).first {
                     connect(p)
                 } else if let s = UserDefaults.standard.string(forKey: Self.lastKey), let id = UUID(uuidString: s),
