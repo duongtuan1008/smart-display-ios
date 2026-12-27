@@ -69,7 +69,27 @@ enum Gemini {
         return text.lowercased().contains(where: { vi.contains($0) }) ? "vi-VN" : "en-US"
     }
 
+    /// Model dự phòng khi model chính đang quá tải (HTTP 503).
+    static let fallbackModel = "gemini-flash-lite-latest"
+
+    /// Thử model chính 2 lần, quá tải thì chuyển sang model nhẹ hơn.
     private static func generate(parts: [[String: Any]], json: Bool) async throws -> String {
+        let plan = [model, model, fallbackModel]
+        var lastError: Error = Failure(text: "Gemini lỗi.")
+        for (i, m) in plan.enumerated() {
+            do {
+                return try await generate(parts: parts, json: json, model: m)
+            } catch let e as Busy {
+                lastError = Failure(text: e.text)
+                if i < plan.count - 1 { try? await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (i + 1))) }
+            }
+        }
+        throw lastError
+    }
+
+    private struct Busy: Error { let text: String }
+
+    private static func generate(parts: [[String: Any]], json: Bool, model: String) async throws -> String {
         guard let key = Keychain.get(keyAccount), !key.isEmpty else {
             throw Failure(text: "Chưa có khóa Gemini. Vào tab Đồng hồ, mục Gemini để nhập khóa.")
         }
@@ -96,6 +116,7 @@ enum Gemini {
             switch status {
             case 400, 403: throw Failure(text: "Khóa Gemini sai hoặc chưa bật API: \(msg)")
             case 404: throw Failure(text: "Không có model \"\(model)\". Đổi tên model trong mục Gemini.")
+            case 500, 502, 503, 504: throw Busy(text: "Gemini đang quá tải, thử lại sau ít phút.")
             case 429: throw Failure(text: "Hết lượt dùng miễn phí của Gemini, thử lại sau ít phút.")
             default: throw Failure(text: "Gemini lỗi: \(msg)")
             }
