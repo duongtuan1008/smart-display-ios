@@ -37,6 +37,7 @@ jobs:
           (cd WPayload && zip -qry ../SmartWatch.ipa Payload)
       - name: Chụp ảnh giao diện SmartWatch trên máy ảo
         continue-on-error: true
+        timeout-minutes: 15
         run: |
           xcodebuild -project SmartDisplay.xcodeproj -scheme SmartWatch -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim \
