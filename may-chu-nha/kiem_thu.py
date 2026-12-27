@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 
+import camera
 import camera_gia_lap
 import esp
 import server
@@ -375,6 +376,13 @@ class Test(unittest.TestCase):
         self.assertEqual(got, [(200, b"\xff\xd8hai")])
         self.assertEqual(self.client().call("/api/cameras/%d/frame" % did)[0], 401)
         link.close()
+
+    def test_slow_camera_keeps_last_picture(self):
+        cam = camera.PushCamera("push:thu/cam")
+        cam.push(b"\xff\xd8mot", 0)
+        self.assertEqual(cam.wait_frame(3, 0.2), (1, b"\xff\xd8mot"))    # app hoi truoc, camera chua kip gui
+        cam.at -= camera.SLOW
+        self.assertEqual(cam.wait_frame(3, 0.2), (0, None))              # dung han thi bao mat hinh
 
     def test_pushing_camera_still_takes_commands(self):
         channels = [{"id": "cam", "kind": "camera", "name": "Camera", "state": "", "push": True},

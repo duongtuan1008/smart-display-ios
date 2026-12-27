@@ -9,12 +9,38 @@ import time
 from urllib.parse import urlparse
 
 IDLE = 15
+FRESH = 3        # hinh moi hon chung nay giay thi dua ra ngay
+SLOW = 15        # camera cham: het gio cho ma hinh cuoi chua cu qua chung nay thi van dua hinh do
 MAX_FRAME = 2 * 1024 * 1024
+
+
+class Meter:
+    """Ghi vao nhat ky toc do hinh dang nhan, de biet camera cham hay mat han. Xem: journalctl -u nha -o cat"""
+
+    def __init__(self, url):
+        self.name = url.split("?")[0]       # bo ma xem camera
+        self.count, self.bytes, self.mark = 0, 0, None
+
+    def say(self, text):
+        print("  Camera %s: %s" % (self.name, text), flush=True)
+
+    def frame(self, jpeg):
+        now = time.monotonic()
+        if self.mark is None or now - self.mark > 60:
+            self.say("co hinh, %d KB" % (len(jpeg) // 1024))
+            self.count, self.bytes, self.mark = 0, 0, now
+            return
+        self.count += 1
+        self.bytes += len(jpeg)
+        if now - self.mark >= 10:
+            self.say("%.1f hinh/giay, %d KB moi hinh" % (self.count / (now - self.mark), self.bytes // self.count // 1024))
+            self.count, self.bytes, self.mark = 0, 0, now
 
 
 class Camera:
     def __init__(self, url):
         self.url = url
+        self.meter = Meter(url)
         self.cond = threading.Condition()
         self.seq, self.jpeg, self.at = 0, None, 0
         self.wanted = 0
@@ -32,22 +58,24 @@ class Camera:
                 now = time.monotonic()
                 # App co the hoi truoc vai khung hinh de xem tu xa muot hon.
                 # Nho hon nhieu nghia la may chu vua khoi dong lai va dem lai tu dau.
-                if self.jpeg is not None and (self.seq > after or self.seq < after - 8) and now - self.at < 3:
+                if self.jpeg is not None and (self.seq > after or self.seq < after - 8) and now - self.at < FRESH:
                     return self.seq, self.jpeg
                 if now >= end:
-                    return 0, None
+                    return late_frame(self, now)
                 self.cond.wait(end - now)
 
     def _loop(self):
         while True:
             try:
                 self._read()
-            except (OSError, ValueError, http.client.HTTPException):
-                pass
+                why = "luong hinh bi ngat"
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                why = "%s %s" % (type(e).__name__, e)
             with self.cond:
                 if self._idle():
                     self.running, self.jpeg = False, None
                     return
+            self.meter.say("mat hinh, thu lai (%s)" % why)
             time.sleep(1)
 
     def _idle(self):
@@ -80,15 +108,22 @@ class Camera:
                 if data[:2] == b"\xff\xd8":
                     with self.cond:
                         self.seq, self.jpeg, self.at = self.seq + 1, data, time.monotonic()
+                        self.meter.frame(data)
                         self.cond.notify_all()
         finally:
             conn.close()
 
 
+def late_frame(cam, now):
+    """App hoi truoc vai khung. Camera cham thi dua lai hinh cuoi, neu bao mat hinh thi app xoa hinh dang xem."""
+    return (cam.seq, cam.jpeg) if cam.jpeg is not None and now - cam.at < SLOW else (0, None)
+
+
 class PushCamera:
     """Camera o mang khac: mach tu gui tung khung hinh len, vi may chu khong goi toi mach duoc."""
 
-    def __init__(self):
+    def __init__(self, url):
+        self.meter = Meter(url)
         self.cond = threading.Condition()
         self.seq, self.jpeg, self.at, self.wanted = 0, None, 0, -IDLE
 
@@ -99,10 +134,10 @@ class PushCamera:
             self.cond.notify_all()          # danh thuc mach dang cho nguoi xem
             while True:
                 now = time.monotonic()
-                if self.jpeg is not None and (self.seq > after or self.seq < after - 8) and now - self.at < 3:
+                if self.jpeg is not None and (self.seq > after or self.seq < after - 8) and now - self.at < FRESH:
                     return self.seq, self.jpeg
                 if now >= end:
-                    return 0, None
+                    return late_frame(self, now)
                 self.cond.wait(end - now)
 
     def viewed(self):
@@ -113,6 +148,7 @@ class PushCamera:
         with self.cond:
             if jpeg:
                 self.seq, self.jpeg, self.at = self.seq + 1, jpeg, time.monotonic()
+                self.meter.frame(jpeg)
                 self.cond.notify_all()
             else:
                 self.cond.wait_for(self.viewed, hold)
@@ -127,5 +163,5 @@ class Hub:
     def get(self, url):
         with self.lock:
             if url not in self.cameras:
-                self.cameras[url] = PushCamera() if url.startswith("push:") else Camera(url)
+                self.cameras[url] = PushCamera(url) if url.startswith("push:") else Camera(url)
             return self.cameras[url]

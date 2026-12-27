@@ -359,6 +359,8 @@ final class NhaCamera: ObservableObject {
     @Published var image: UIImage?
     @Published var note = "Đang nối camera…"
     @Published var fps = 0
+    /// Hình đang hiện đã cũ, camera chưa gửi hình mới.
+    @Published var late = false
     private var shown = 0
     private var asked = 0
     private var stopped = false
@@ -375,6 +377,11 @@ final class NhaCamera: ObservableObject {
         }
     }
 
+    private func checkLate() {
+        guard shown > 0, !late, Date().timeIntervalSince(last) > 3 else { return }
+        (late, fps, count, mark) = (true, 0, 0, Date())
+    }
+
     private func lane(_ n: Int, _ id: Int, _ api: NhaAPI, _ store: NhaStore) async {
         while !Task.isCancelled && !stopped {
             if shown == 0 && n > 0 {   // một đường mở camera trước, các đường khác chờ
@@ -388,6 +395,7 @@ final class NhaCamera: ObservableObject {
                 let seq = Int(res.value(forHTTPHeaderField: "X-Seq") ?? "") ?? 0
                 if seq < shown - 8 { (shown, asked) = (0, 0) }   // máy chủ vừa khởi động lại
                 guard seq > shown else {
+                    checkLate()
                     try? await Task.sleep(nanoseconds: 60_000_000)
                     continue
                 }
@@ -395,6 +403,7 @@ final class NhaCamera: ObservableObject {
                 let decoded = await Task.detached(priority: .userInitiated) { UIImage(data: data)?.preparingForDisplay() }.value
                 guard !Task.isCancelled, seq > shown, let img = decoded else { continue }
                 (image, shown, last) = (img, seq, Date())
+                if late { late = false }
                 count += 1
                 let span = Date().timeIntervalSince(mark)
                 if span >= 2 {
@@ -407,7 +416,9 @@ final class NhaCamera: ObservableObject {
                 let e = error as? NhaError
                 if e?.status == 401 { stopped = true; await store.handle(error); return }
                 if e?.status == 404 { (stopped, image, note) = (true, nil, "Bạn không còn quyền xem camera này."); return }
-                if Date().timeIntervalSince(last) > 3 {   // một yêu cầu lỗi mà hình vẫn đang chạy thì bỏ qua
+                asked = shown
+                checkLate()
+                if Date().timeIntervalSince(last) > 15 {   // camera chậm thì giữ hình cuối, đừng xóa ngay
                     (image, fps, shown, asked, note) = (nil, 0, 0, 0, e?.text ?? "Mất hình.")
                 }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)

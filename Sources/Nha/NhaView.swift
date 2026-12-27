@@ -532,7 +532,7 @@ struct NhaPicture: View {
         }
         .overlay(alignment: .topLeading) {
             if cam.image != nil {
-                Text(cam.fps > 0 ? "Trực tiếp · \(cam.fps) hình/giây" : "Trực tiếp")
+                Text(cam.late ? "Camera chậm, đang chờ hình mới" : cam.fps > 0 ? "Trực tiếp · \(cam.fps) hình/giây" : "Trực tiếp")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 9).padding(.vertical, 5)
