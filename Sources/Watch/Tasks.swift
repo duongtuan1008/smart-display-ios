@@ -262,8 +262,18 @@ enum Notion {
 
     /// Việc chưa xong có ngày hôm nay hoặc quá hạn; database không có cột ngày thì lấy mọi việc chưa xong.
     static func todayTasks(token: String, database: String) async throws -> [WatchTask] {
-        let db = databaseID(from: database)
-        let schema = try await request("databases/\(db)", token: token)
+        var db = databaseID(from: database)
+        let schema: [String: Any]
+        do {
+            schema = try await request("databases/\(db)", token: token)
+        } catch {
+            // Link là một trang có bảng bên trong: tìm bảng con đầu tiên của trang.
+            guard let kids = try? await request("blocks/\(db)/children?page_size=100", token: token),
+                  let child = (kids["results"] as? [[String: Any]])?.first(where: { ($0["type"] as? String) == "child_database" }),
+                  let cid = child["id"] as? String else { throw error }
+            db = cid.replacingOccurrences(of: "-", with: "")
+            schema = try await request("databases/\(db)", token: token)
+        }
         let props = schema["properties"] as? [String: [String: Any]] ?? [:]
         let dateProp = props.first { ($0.value["type"] as? String) == "date" }?.key
         var body: [String: Any] = ["page_size": 50]
