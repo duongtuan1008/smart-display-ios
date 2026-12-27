@@ -781,10 +781,10 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(401, "Khóa của mạch không đúng.", time=esp.now_ms())
         if data and data[:2] != b"\xff\xd8":
             raise ApiError(400, "Hình phải là JPEG.")
-        more = self.app.esp.push_frame(eid, channel, data)
-        if more is None:
+        reply = self.app.esp.push_frame(eid, channel, data)
+        if reply is None:
             raise ApiError(409, "Hãy báo kênh camera qua /esp/sync trước.")
-        out = json.dumps({"more": more}).encode()
+        out = json.dumps({"more": reply[0], "sync": reply[1]}).encode()
         self.send(200, out, headers=[("X-Nha-Sign", esp.sign_reply(key, stamp, out))])
 
     def read_bytes(self, limit=MAX_BODY):

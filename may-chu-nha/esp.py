@@ -6,6 +6,8 @@ import re
 import threading
 import time
 
+from camera import IDLE
+
 ID = re.compile(r"[a-z]{2,4}-[0-9a-f]{12}")
 TYPE = re.compile(r"[a-z]{1,12}")
 CHANNEL = re.compile(r"[a-z0-9_]{1,16}")
@@ -54,7 +56,13 @@ class Live:
         self.ip = None
         self.channels = {}
         self.want = {}
+        self.viewed = {}        # kenh camera tu gui hinh -> lan cuoi co nguoi xem
         self.turn = 0           # so lan mach da bao trang thai
+
+
+    def viewing(self):
+        now = time.monotonic()
+        return [k for k, at in self.viewed.items() if now - at < IDLE and self.channels.get(k, {}).get("push")]
 
 
 class EspHub:
@@ -146,15 +154,16 @@ class EspHub:
             turn = live.turn
             self.cond.notify_all()
             if body.get("wait") is True:
-                self.cond.wait_for(lambda: live.want or live.turn != turn or self.live.get(eid) is not live, HOLD)
+                self.cond.wait_for(lambda: live.want or live.viewing() or live.turn != turn or self.live.get(eid) is not live, HOLD)
             # Lenh chi giao mot lan, cho lan goi moi nhat.
             commands = dict(live.want) if live.turn == turn else {}
             if commands:
                 live.want.clear()
+            view = live.viewing()
         key = key_bytes(row["key"])
         return {"time": now_ms(), "set": {k: v for k, v in commands.items() if type(v) is bool},
                 "lvl": {k: v for k, v in commands.items() if type(v) is int},
-                "name": row["name"], "cam": camera_token(key)}
+                "name": row["name"], "cam": camera_token(key), "view": view}
 
     def online(self, eid, channel=None):
         with self.cond:
@@ -171,7 +180,7 @@ class EspHub:
             return eid.startswith("sw-") or bool(live and live.seen is not None and channel not in live.channels)
 
     def push_frame(self, eid, channel, jpeg):
-        """None neu mach chua bao kenh nay la camera tu gui hinh."""
+        """Tra ve (co can gui tiep, co lenh dang cho), hoac None neu mach chua bao kenh nay la camera tu gui hinh."""
         with self.cond:
             live = self.live.get(eid)
             c = live and live.channels.get(channel)
@@ -182,7 +191,7 @@ class EspHub:
         with self.cond:
             if self.live.get(eid) is live:
                 live.seen = time.monotonic()
-        return more
+            return more, bool(live.want)
 
     def ip(self, eid):
         with self.cond:
@@ -219,5 +228,7 @@ class EspHub:
             if not row or not c or c["kind"] != "camera":
                 return None
             if c["push"]:
+                live.viewed[channel] = time.monotonic()
+                self.cond.notify_all()      # mach dang cho o /esp/sync thi bat dau gui hinh ngay
                 return "push:%s/%s" % (eid, channel)
             return "http://%s:%d%s?t=%s" % (live.ip, c["port"], c["path"], camera_token(key_bytes(row["key"])))

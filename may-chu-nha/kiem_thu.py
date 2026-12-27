@@ -361,20 +361,43 @@ class Test(unittest.TestCase):
         self.assertEqual(cam.post(cam.body())[0], 200)
         self.assertEqual(frame(b"\xff\xd8x", key=b"k" * 32)[0], 401)
         self.assertEqual(frame(b"GIF89a")[0], 400)
-        self.assertEqual(frame(b"\xff\xd8mot"), (200, {"more": False}))      # chua ai xem thi dung gui
+        self.assertEqual(frame(b"\xff\xd8mot"), (200, {"more": False, "sync": False}))      # chua ai xem thi dung gui
         did = next(d["id"] for d in self.owner.call("/api/devices")[1]["devices"] if d["esp"])
         time.sleep(3.1)                                                      # khung cu khong con duoc dua ra
         got = []
         view = threading.Thread(target=lambda: got.append(self.owner.call("/api/cameras/%d/frame" % did)))
         threading.Timer(0.5, view.start).start()
         start = time.monotonic()
-        self.assertEqual(frame(b""), (200, {"more": True}))                  # mach duoc danh thuc khi co nguoi xem
+        self.assertEqual(frame(b""), (200, {"more": True, "sync": False}))                  # mach duoc danh thuc khi co nguoi xem
         self.assertLess(time.monotonic() - start, 5)
-        self.assertEqual(frame(b"\xff\xd8hai"), (200, {"more": True}))
+        self.assertEqual(frame(b"\xff\xd8hai"), (200, {"more": True, "sync": False}))
         view.join()
         self.assertEqual(got, [(200, b"\xff\xd8hai")])
         self.assertEqual(self.client().call("/api/cameras/%d/frame" % did)[0], 401)
         link.close()
+
+    def test_pushing_camera_still_takes_commands(self):
+        channels = [{"id": "cam", "kind": "camera", "name": "Camera", "state": "", "push": True},
+                    {"id": "flash", "kind": "switch", "name": "Đèn", "state": "off"}]
+        cam = FakeEsp(self.port, "cam-0123456789ab", channels)
+        self.owner.call("/api/esps", {"id": cam.eid, "key": cam.text, "name": "Cổng", "room": ""})
+        status, first = cam.post(cam.body())[:2]
+        self.assertEqual((status, first["view"]), (200, []))
+        ids = {d["kind"]: d["id"] for d in self.owner.call("/api/devices")[1]["devices"] if d["esp"]}
+        # Mach cho lenh o /esp/sync duoc bao ngay khi co nguoi mo camera.
+        view = threading.Thread(target=self.owner.call, args=("/api/cameras/%d/frame" % ids["camera"],))
+        threading.Timer(0.5, view.start).start()
+        start = time.monotonic()
+        self.assertEqual(cam.post(cam.body(wait=True))[1]["view"], ["cam"])
+        self.assertLess(time.monotonic() - start, 5)
+        # Dang gui hinh ma co lenh thi tra loi cua khung hinh nhac mach goi /esp/sync.
+        press = threading.Thread(target=self.owner.call, args=("/api/devices/%d/set" % ids["switch"], {"on": True}))
+        press.start()
+        time.sleep(0.5)
+        self.assertEqual(self.app.esp.push_frame(cam.eid, "cam", b"\xff\xd8x"), (True, True))
+        self.assertEqual(cam.post(cam.body())[1]["set"], {"flash": True})
+        view.join()
+        press.join()
 
     def test_watch_camera_off_is_not_lost(self):
         watch = FakeEsp(self.port, "sw-0123456789ab", [{"id": "cam", "kind": "camera", "name": "Camera đồng hồ", "state": ""}])

@@ -32,4 +32,11 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@${{ matrix.core }}
           arduino-cli lib install ArduinoJson@7
-          arduino-cli compile --warnings default --fqbn "${{ matrix.target.fqbn }}" --build-property "compiler.cpp.extra_flags=-DBOARD=${{ matrix.target.board }}" esp-nha
+          arduino-cli compile --warnings default --fqbn "${{ matrix.target.fqbn }}" --build-property "compiler.cpp.extra_flags=-DBOARD=${{ matrix.target.board }}" --output-dir out esp-nha
+      # File gộp, nạp thẳng vào địa chỉ 0x0
+      - uses: actions/upload-artifact@v4
+        if: matrix.core == '3.3.13'
+        with:
+          name: ${{ matrix.target.name }}
+          path: out/*.merged.bin
+          if-no-files-found: error

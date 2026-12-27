@@ -3,6 +3,8 @@
   - Lần đầu bật: mạch tự tạo khóa riêng 32 byte và chờ ghép qua Bluetooth trong 10 phút, đèn chớp nhẹ mỗi 2 giây.
     Trong app SmartWatch: tab Nhà, Thêm mạch ESP, chọn mạch, đếm số lần đèn nháy rồi chọn WiFi.
   - Ghép xong, mạch tắt hẳn Bluetooth, chỉ nối tới máy chủ nhà và ký mọi yêu cầu bằng khóa của nó.
+  - Không thấy máy chủ trong WiFi (mạch ở nhà khác, hoặc máy chủ đổi địa chỉ) thì mạch gọi về qua địa chỉ https của máy chủ.
+    Camera khi đó tự gửi hình lên, chỉ lúc có người xem.
   - Cài lại từ đầu với khóa mới: rút, cắm nguồn 5 lần liên tiếp, mỗi lần để bật khoảng 2 giây.
   Giao thức: docs/esp-protocol.md
 
@@ -19,6 +21,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <NetworkClientSecure.h>
 #include <esp_mac.h>
 #include <esp_random.h>
 #include <esp_system.h>
@@ -50,7 +53,7 @@
 #endif
 #endif
 
-#define FW_VERSION "1.1"
+#define FW_VERSION "1.2"
 
 // ====== CHỨC NĂNG CỦA MẠCH ======
 // Mạch tự báo các dòng dưới đây cho máy chủ, app tự hiện đúng nút cho từng loại. Sửa cho đúng mạch của bạn:
@@ -84,7 +87,7 @@ Output outputs[] = {{"flash", "switch", "light", "Đèn flash", 4, false, 1, fal
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 Preferences prefs;
-String devId, keyText, wifiName, wifiPass, serverUrl;
+String devId, keyText, wifiName, wifiPass, serverUrl, remoteUrl;
 uint8_t key[32];
 int64_t clockOffset = 0, lastStamp = 0;
 char camToken[33] = "";
@@ -119,17 +122,49 @@ bool same(const String &a, const String &b) {
   return d == 0;
 }
 
-// Gọi máy chủ bằng HTTP. Tự viết gọn vì thư viện HTTPClient chiếm quá nhiều IRAM khi có cả camera và Bluetooth.
-// Trả về mã HTTP, hoặc -1 nếu không nối được hay trả lời dở dang.
-int httpCall(const char *method, const char *path, const String &headers, const String &body, String &reply, String &replySign, uint32_t waitMs) {
-  String host = serverUrl.substring(serverUrl.startsWith("http://") ? 7 : 0);
-  int port = 80, colon = host.indexOf(':');
+// Bộ chứng chỉ gốc có sẵn trong gói esp32, để kiểm tra đúng máy chủ khi gọi qua https.
+extern const uint8_t caStart[] asm("_binary_x509_crt_bundle_start");
+extern const uint8_t caEnd[] asm("_binary_x509_crt_bundle_end");
+
+bool viaRemote = false;             // đang gọi qua địa chỉ https
+NetworkClientSecure *tls = nullptr; // giữ một kết nối suốt, vì mỗi lần bắt tay TLS rất chậm
+
+void splitUrl(const String &url, String &host, int &port) {
+  bool secure = url.startsWith("https://");
+  host = url.substring(secure ? 8 : url.startsWith("http://") ? 7 : 0);
+  int slash = host.indexOf('/');
+  if (slash >= 0) host.remove(slash);
+  port = secure ? 443 : 80;
+  int colon = host.indexOf(':');
   if (colon > 0) { port = host.substring(colon + 1).toInt(); host.remove(colon); }
-  WiFiClient c;
-  if (!c.connect(host.c_str(), port, 5000)) return -1;
-  String q = String(method) + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n" + headers;
-  if (body.length()) q += "Content-Type: application/json\r\nContent-Length: " + String(body.length()) + "\r\n";
-  c.print(q + "\r\n" + body);
+}
+
+void dropTls() {
+  delete tls;
+  tls = nullptr;
+}
+
+bool openTls(const String &host, int port) {
+  if (tls && tls->connected()) return true;
+  dropTls();
+  tls = new NetworkClientSecure();
+  tls->setCACertBundle(caStart, caEnd - caStart);
+  tls->setHandshakeTimeout(20);
+  if (tls->connect(host.c_str(), port, 15000)) return true;
+  dropTls();
+  return false;
+}
+
+// Tự viết gọn vì thư viện HTTPClient chiếm quá nhiều IRAM khi có cả camera và Bluetooth.
+bool sendRequest(Client &c, const String &host, const char *method, const char *path, const String &headers, const char *type, const uint8_t *body, size_t len) {
+  String q = String(method) + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\n" + headers;
+  if (len || !strcmp(method, "POST")) q += "Content-Type: " + String(type) + "\r\nContent-Length: " + String((unsigned)len) + "\r\n";
+  q += "\r\n";
+  return c.write((const uint8_t *)q.c_str(), q.length()) == q.length() && (!len || c.write(body, len) == len);
+}
+
+// Trả về mã HTTP, hoặc -1 nếu trả lời dở dang.
+int readReply(Client &c, String &reply, String &replySign, uint32_t waitMs) {
   int64_t end = upMs() + waitMs;
   String line;
   int code = 0, length = -1;
@@ -167,6 +202,24 @@ int httpCall(const char *method, const char *path, const String &headers, const 
     delay(5);
   }
   return code;
+}
+
+// Gọi máy chủ một lần. Trả về mã HTTP, hoặc -1 nếu không nối được.
+int httpCall(const char *method, const char *path, const String &headers, const String &body, String &reply, String &replySign, uint32_t waitMs) {
+  String host;
+  int port;
+  splitUrl(viaRemote ? remoteUrl : serverUrl, host, port);
+  const uint8_t *data = (const uint8_t *)body.c_str();
+  if (viaRemote) {
+    if (!openTls(host, port)) return -1;
+    int code = sendRequest(*tls, host, method, path, headers, "application/json", data, body.length()) ? readReply(*tls, reply, replySign, waitMs) : -1;
+    if (code != 200) dropTls();
+    return code;
+  }
+  WiFiClient c;
+  if (!c.connect(host.c_str(), port, remoteUrl.isEmpty() ? 5000 : 3000)) return -1;
+  if (!sendRequest(c, host, method, path, "Connection: close\r\n" + headers, "application/json", data, body.length())) return -1;
+  return readReply(c, reply, replySign, waitMs);
 }
 
 void loadIdentity() {
@@ -280,6 +333,7 @@ void onCommand(JsonDocument &in) {
     wifiName = in["ssid"] | "";
     wifiPass = in["pass"] | "";
     serverUrl = in["server"] | "";
+    remoteUrl = in["remote"] | "";
     WiFi.disconnect();
     WiFi.begin(wifiName.c_str(), wifiPass.c_str());
     int64_t end = upMs() + 20000;
@@ -288,6 +342,14 @@ void onCommand(JsonDocument &in) {
     if (ok) {
       String reply, sig;
       reach = httpCall("GET", "/", "", "", reply, sig, 5000) == 200;
+      if (!reach && !remoteUrl.isEmpty()) {
+        // Bluetooth đang bật nên không đủ chỗ cho TLS. Chỉ thử nối tới cổng, chứng chỉ được kiểm tra sau khi khởi động lại.
+        String host;
+        int port;
+        splitUrl(remoteUrl, host, port);
+        WiFiClient c;
+        reach = c.connect(host.c_str(), port, 8000);
+      }
     }
     out["wifi"] = ok;
     out["server"] = reach;
@@ -297,6 +359,7 @@ void onCommand(JsonDocument &in) {
       prefs.putString("ssid", wifiName);
       prefs.putString("pass", wifiPass);
       prefs.putString("server", serverUrl);
+      prefs.putString("remote", remoteUrl);
     }
     out["ok"] = ok;
     sendJson(out);
@@ -485,7 +548,8 @@ String statusBody(bool wait) {
 #if BOARD != 1
   if (cameraOk) {
     JsonObject o = ch.add<JsonObject>();
-    o["id"] = "cam"; o["kind"] = "camera"; o["state"] = ""; o["port"] = 81; o["path"] = "/stream";
+    o["id"] = "cam"; o["kind"] = "camera"; o["state"] = "";
+    if (viaRemote) { o["push"] = true; } else { o["port"] = 81; o["path"] = "/stream"; }
     o["name"] = "Camera";
   }
 #endif
@@ -536,13 +600,20 @@ void startOutputs() {
 }
 #endif
 
+int64_t nextStamp() {
+  int64_t now = upMs() + clockOffset;
+  if (now <= lastStamp) now = lastStamp + 1;
+  return lastStamp = now;
+}
+
+bool heard = false;    // máy chủ nhà có trả lời, dù nhận hay từ chối
+bool watched = false;  // đang có người xem camera qua địa chỉ https
+
 // Trả về true khi máy chủ nhận và chữ ký trả lời đúng.
 bool syncOnce(bool wait) {
   String body = statusBody(wait);
-  int64_t now = upMs() + clockOffset;
-  if (now <= lastStamp) now = lastStamp + 1;
-  lastStamp = now;
-  String stamp = String((long long)now);
+  heard = watched = false;
+  String stamp = String((long long)nextStamp());
   String reply, sig;
   int code = httpCall("POST", "/esp/sync",
                       "X-Nha-Id: " + devId + "\r\nX-Nha-Time: " + stamp + "\r\nX-Nha-Sign: " + sign(devId + "|" + stamp + "|" + sha256(body)) + "\r\n",
@@ -551,9 +622,12 @@ bool syncOnce(bool wait) {
   if (code == 401 && !deserializeJson(d, reply) && d["time"].is<int64_t>()) {
     clockOffset = d["time"].as<int64_t>() - upMs();
     lastStamp = 0;
+    heard = true;
     return false;
   }
   if (code != 200 || !same(sig, sign("r|" + stamp + "|" + sha256(reply))) || deserializeJson(d, reply)) return false;
+  heard = true;
+  for (JsonVariant v : d["view"].as<JsonArray>()) watched = watched || v == "cam";
   strlcpy(camToken, d["cam"] | "", sizeof camToken);
 #if HAS_OUTPUTS
   for (auto &r : outputs) {
@@ -568,8 +642,51 @@ bool syncOnce(bool wait) {
   return true;
 }
 
+#if BOARD != 1
+// Gửi hình qua https tới khi không còn ai xem hoặc app vừa gửi lệnh. Trả về false nếu đường truyền hỏng.
+// Gửi trước vài khung rồi mới đọc trả lời, vì chờ từng khung một thì đường xa chỉ được 2-3 hình/giây.
+bool pushFrames() {
+  const int AHEAD = 4;
+  String stamps[AHEAD], host;
+  int port, sent = 0, answered = 0;
+  splitUrl(remoteUrl, host, port);
+  bool more = true;
+  while (more || answered < sent) {
+    if (more && sent - answered < AHEAD) {
+      int64_t start = upMs();
+      camera_fb_t *fb = esp_camera_fb_get();
+      if (!fb) { dropTls(); return false; }
+      uint8_t sum[32];
+      nhaSha256(fb->buf, fb->len, sum);
+      String stamp = String((long long)nextStamp());
+      bool ok = sendRequest(*tls, host, "POST", "/esp/frame",
+                            "X-Nha-Id: " + devId + "\r\nX-Nha-Time: " + stamp + "\r\nX-Nha-Ch: cam\r\nX-Nha-Sign: " +
+                                sign("f|" + devId + "|" + stamp + "|cam|" + hex(sum, 32)) + "\r\n",
+                            "image/jpeg", fb->buf, fb->len);
+      esp_camera_fb_return(fb);
+      if (!ok) { dropTls(); return false; }
+      stamps[sent++ % AHEAD] = stamp;
+      int64_t rest = 80 - (upMs() - start);
+      if (rest > 0) delay(rest);
+      if (sent - answered < AHEAD && !tls->available()) continue;
+    }
+    String reply, sig;
+    int code = readReply(*tls, reply, sig, 15000);
+    JsonDocument d;
+    if (code != 200 || !same(sig, sign("r|" + stamps[answered % AHEAD] + "|" + sha256(reply))) || deserializeJson(d, reply)) {
+      dropTls();
+      return false;
+    }
+    answered++;
+    if (!(d["more"] | false) || (d["sync"] | false)) more = false;
+  }
+  return true;
+}
+#endif
+
 void syncTask(void *) {
   bool ok = false;
+  int64_t remoteSince = 0;
   while (true) {
     if (WiFi.status() != WL_CONNECTED) { ok = false; delay(500); continue; }
     bool was = ok;
@@ -578,7 +695,21 @@ void syncTask(void *) {
 #endif
     ok = syncOnce(ok);  // lần đầu báo ngay, sau đó giữ kết nối để chờ lệnh
     if (ok != was) Serial.println(ok ? "Đã nối máy chủ nhà." : "Chưa nối được máy chủ (hoặc chưa thêm mạch vào app).");
-    if (!ok) delay(3000);
+#if BOARD != 1
+    if (ok && watched && viaRemote && cameraOk) { ok = pushFrames(); continue; }
+#endif
+    if (viaRemote && ok && upMs() - remoteSince > 600000) {  // thỉnh thoảng thử lại đường trong nhà, nhanh hơn
+      viaRemote = ok = false;
+      dropTls();
+    } else if (!heard && !remoteUrl.isEmpty()) {
+      viaRemote = !viaRemote;
+      remoteSince = upMs();
+      dropTls();
+      Serial.println(viaRemote ? "Không thấy máy chủ trong WiFi, gọi qua địa chỉ https." : "Thử lại máy chủ trong WiFi.");
+      if (!viaRemote) delay(3000);
+    } else if (!ok) {
+      delay(3000);
+    }
   }
 }
 
@@ -599,6 +730,7 @@ void setup() {
   wifiName = prefs.getString("ssid", "");
   wifiPass = prefs.getString("pass", "");
   serverUrl = prefs.getString("server", "");
+  remoteUrl = prefs.getString("remote", "");
   Serial.printf("\nMạch %s, bản " FW_VERSION "\n", devId.c_str());
   if (wifiName.isEmpty() || serverUrl.isEmpty()) return startPairing();
 
@@ -613,7 +745,7 @@ void setup() {
 #if BOARD == 1
   findSensors();
 #endif
-  xTaskCreate(syncTask, "sync", 10240, nullptr, 1, nullptr);
+  xTaskCreate(syncTask, "sync", 12288, nullptr, 1, nullptr);
 }
 
 void loop() {

@@ -82,8 +82,12 @@ Mạch ở cùng mạng với máy chủ thì phục vụ MJPEG như trên. Ở 
 2. Với `https://` phải kiểm tra chứng chỉ (bộ CA có sẵn của ESP-IDF, `esp_crt_bundle`). Không tắt kiểm tra.
 3. Gọi `/esp/sync` như thường, kênh camera là `{"id":"cam","kind":"camera","name":"…","state":"","push":true}`, không cần `port` và `path`.
 4. `POST /esp/frame`, thân là một ảnh JPEG tối đa 256 KB. Header `X-Nha-Id`, `X-Nha-Time` (tăng dần, đếm riêng với `/esp/sync`), `X-Nha-Ch: cam`, `X-Nha-Sign` = hex HMAC-SHA256(key, `f|id|time|ch|sha256hex(body)`).
-5. Trả lời `{"more":true}`: gửi ngay khung tiếp theo. `{"more":false}`: không ai xem, đừng gửi hình; gọi lại với thân rỗng, máy chủ giữ yêu cầu tới 20 giây và trả `more:true` ngay khi có người xem. Trả lời có chữ ký như `/esp/sync`.
+5. Trả lời `{"more":true}`: gửi ngay khung tiếp theo. `{"more":false}`: không ai xem, đừng gửi hình; gọi lại với thân rỗng, máy chủ giữ yêu cầu tới 20 giây và trả `more:true` ngay khi có người xem. Trả lời có chữ ký như `/esp/sync`. Có thêm `"sync":true` khi app vừa gửi lệnh cho mạch: gọi `/esp/sync` ngay để nhận.
 6. Trả lời 409: máy chủ vừa khởi động lại, gọi `/esp/sync` rồi gửi tiếp.
+
+Mạch có thêm nút điều khiển thì đừng chờ bằng thân rỗng, mà chờ ở `/esp/sync` với `wait:true`. Trả lời có `"view":["cam"]` ngay khi có người xem kênh đó; lúc ấy gửi hình tới khi nhận `more:false` hoặc `sync:true`, rồi quay lại `/esp/sync`.
+
+Đường xa có độ trễ lớn, nên được phép gửi tiếp vài khung (mẫu: 4) trên cùng kết nối trước khi đọc trả lời của khung đầu. Trả lời về đúng thứ tự gửi.
 
 Dùng một kết nối TLS giữ suốt (keep-alive) cho cả `/esp/sync` và `/esp/frame`. Mỗi lần gọi `/esp/frame` cũng tính là mạch còn sống, nên chỉ cần gọi `/esp/sync` lúc bắt đầu, sau 409 và khi tắt phát (`"ch":[]`).
 
