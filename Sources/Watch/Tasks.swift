@@ -15,15 +15,6 @@ struct WatchTask: Identifiable, Codable, Equatable {
 
     static func shortID(_ s: String) -> String { String(format: "%08x", CRC32.checksum(Data(s.utf8))) }
 
-    /// Tên nguồn theo giao thức đồng hồ: notion, gcal, phone.
-    var wireName: String {
-        switch source {
-        case .notion: return "notion"
-        case .calendar: return "gcal"
-        case .app, .reminder: return "phone"
-        }
-    }
-
     var sourceName: String {
         switch source {
         case .app: return "App"
@@ -125,19 +116,17 @@ struct WatchTask: Identifiable, Codable, Equatable {
         tasks = Array(all.prefix(30))
     }
 
-    /// Gửi danh sách: {"t":"tasks","n":N} rồi N lệnh task. Đồng hồ thay danh sách khi nhận đủ, lưu lại sau khởi động.
+    /// Gửi danh sách: tasks_begin, từng task, tasks_end. Đồng hồ lưu lại và giữ sau khi khởi động lại.
     func sendToWatch() async {
         guard let ble, ble.state == .connected else { return }
-        guard await ble.sendJSON(["t": "tasks", "n": tasks.count]) else { return }
-        let midnight = Calendar.current.startOfDay(for: Date())
+        let day = Self.dayString(Date())
+        guard await ble.sendJSON(["t": "tasks_begin", "n": tasks.count, "day": day]) else { return }
         for (i, t) in tasks.enumerated() {
-            var due = Int(midnight.timeIntervalSince1970)
-            let parts = t.due.split(separator: ":").compactMap { Int($0) }
-            if parts.count == 2 { due += parts[0] * 3600 + parts[1] * 60 }
             let obj: [String: Any] = ["t": "task", "i": i, "id": t.id, "title": String(t.title.utf8Prefix(150)),
-                                      "src": t.source.wireName, "due": due, "all_day": t.due.isEmpty, "done": t.done]
+                                      "due": t.due, "src": t.source.rawValue, "done": t.done]
             guard await ble.sendJSON(obj) else { return }
         }
+        _ = await ble.sendJSON(["t": "tasks_end", "n": tasks.count, "day": day])
     }
 
     /// Đồng hồ báo đã xong một việc: cập nhật ở nguồn nếu được.

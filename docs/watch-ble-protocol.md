@@ -24,14 +24,12 @@ Tất cả số nhiều byte đều là little-endian.
   Thêm `"epoch"` (giây Unix) và `"tz"` (giây lệch so với UTC, ví dụ 25200) để đồng hồ chỉnh giờ.
 
 ### Việc cần làm (Notion, Lời nhắc, Lịch iPhone, việc thêm trong app)
-- Điện thoại gửi `{"t":"tasks","n":N}` (N tối đa 30; N=0 là xóa hết), sau đó N lệnh `{"t":"task","i":0,"id":"1a2b3c4d","title":"...","src":"notion|gcal|gtasks|phone","due":1766800000,"all_day":false,"done":false}`.
-  - due là giây Unix UTC. Việc cả ngày có all_day=true và due là 00:00 giờ địa phương.
-  - Khi nhận đủ N lệnh, đồng hồ thay cả danh sách, lưu vào NVS, rồi trả `{"t":"tasks_ok","n":N}`.
-  - Điện thoại gửi khi vừa nối, mỗi 15 phút và khi danh sách đổi.
-  - Đồng hồ tự nhắc khi đến giờ due, và mỗi ngày lúc 7:00 tóm tắt các việc trong ngày.
-- Đồng hồ gửi lên (STAT):
-  - `{"t":"task_done","id":"..","done":true}`. Nếu đang mất kết nối thì đồng hồ giữ lại và gửi khi nối lại. Điện thoại ghi lên Notion hoặc Lời nhắc rồi gửi lại danh sách.
-  - `{"t":"need_tasks"}` khi mở mục Công việc.
+- `{"t":"tasks_begin","n":N,"day":"2026-12-27"}`, sau đó N lệnh `{"t":"task","i":0,"id":"1a2b3c4d","title":"...","due":"09:00","src":"notion|reminder|calendar|app","done":false}`, rồi `{"t":"tasks_end","n":N,"day":"..."}`. Gửi khi vừa nối, mỗi 15 phút và khi danh sách đổi.
+  - Đồng hồ chỉ thay danh sách khi nhận đủ đến tasks_end, rồi lưu vào vùng flash riêng để vẫn còn sau khi khởi động lại.
+  - due rỗng nghĩa là cả ngày. Đến giờ due thì đồng hồ báo nhắc: rung hoặc bíp và hiện thẻ thông báo.
+  - Tối đa 30 việc, title tối đa 150 byte.
+- Đồng hồ → điện thoại (STAT): `{"t":"task_done","id":"1a2b3c4d","done":true}` khi chạm đánh dấu xong. Điện thoại cập nhật Notion và Lời nhắc, rồi gửi lại danh sách.
+- `{"t":"need_tasks"}`: đồng hồ xin danh sách mới, khi mở mục Công việc hoặc khi sang ngày mới. Sau task_done, điện thoại cũng gửi lại cả danh sách.
 
 ### Chỉ đường (kiểu Apple Watch)
 - `{"t":"route","i":0,"n":N,"p":"...","name":"Hồ Gươm","dlat":21.02,"dlon":105.85}`: tuyến đường dạng Google encoded polyline (5 chữ số), chia thành N phần. Đồng hồ ghép p theo i rồi giải mã. Chỉ phần i=0 có name, dlat và dlon. Tuyến tối đa 400 điểm và được gửi lại khi tính lại đường.
