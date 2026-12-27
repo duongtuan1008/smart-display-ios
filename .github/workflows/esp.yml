@@ -1,26 +1,35 @@
 name: Build firmware ESP
 on:
   push:
-    paths: [esp-nha/**, .github/workflows/esp.yml]
+    paths: [esp-nha/**, Tests/ble/**, .github/workflows/esp.yml]
 permissions:
   contents: read
 jobs:
+  crypto:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update && sudo apt-get install -y libmbedtls-dev
+          g++ -std=c++17 -Wall esp-nha/test/host.cpp -lmbedcrypto -o host && ./host Tests/ble/vectors.txt
   esp:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
+        core: ["3.3.0", "4.0.0"]
+        target:
           - {name: esp32cam, fqbn: "esp32:esp32:esp32cam", board: 2}
           - {name: esp32s3cam, fqbn: "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=huge_app", board: 3}
-          - {name: role-esp32, fqbn: "esp32:esp32:esp32", board: 1}
-          - {name: role-esp32c6, fqbn: "esp32:esp32:esp32c6", board: 1}
+          - {name: role-esp32, fqbn: "esp32:esp32:esp32:PartitionScheme=huge_app", board: 1}
+          - {name: role-esp32c6, fqbn: "esp32:esp32:esp32c6:PartitionScheme=huge_app", board: 1}
+    name: ${{ matrix.target.name }} (core ${{ matrix.core }})
     steps:
       - uses: actions/checkout@v4
       - uses: arduino/setup-arduino-cli@v2
       - run: |
           arduino-cli config init --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
-          arduino-cli core install esp32:esp32
+          arduino-cli core install esp32:esp32@${{ matrix.core }}
           arduino-cli lib install ArduinoJson@7
-          arduino-cli compile --warnings default --fqbn "${{ matrix.fqbn }}" --build-property "compiler.cpp.extra_flags=-DBOARD=${{ matrix.board }}" esp-nha
+          arduino-cli compile --warnings default --fqbn "${{ matrix.target.fqbn }}" --build-property "compiler.cpp.extra_flags=-DBOARD=${{ matrix.target.board }}" esp-nha

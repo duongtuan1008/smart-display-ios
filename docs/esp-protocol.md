@@ -10,6 +10,33 @@ Máy chủ: `may-chu-nha/esp.py`. Firmware mẫu: `esp-nha/esp-nha.ino`.
 
 Ghép lại cùng id với khóa mới sẽ thay khóa cũ và giữ quyền đã cấp. Gỡ mạch trong app là khóa hết tác dụng.
 
+## Ghép qua Bluetooth
+Cách chính, dùng cho mọi mạch. Mạch chỉ bật dịch vụ này khi chưa cài đặt hoặc khi người dùng chủ động vào chế độ ghép, tối đa 10 phút, và tắt sau 3 lần nhập sai mã. Ghép xong thì tắt.
+
+- Dịch vụ `7A0B1001-3C4D-4E5F-8A9B-5357415443A1`, app ghi (write có phản hồi) vào `7A0B1002-…`, mạch báo (notify) qua `7A0B1003-…`. Không dùng bonding của hệ thống.
+- Tên quảng bá: `Nha-<loại>-<4 hex cuối của id>`.
+- Mỗi gói: `[loại][1 nếu là gói cuối, 0 nếu còn][tối đa 160 byte]`. Ghép các gói lại thành một tin.
+
+| Loại | Chiều | Nội dung |
+|---|---|---|
+| 1 | app → mạch | khóa công khai P-256 của app, 65 byte không nén |
+| 2 | mạch → app | khóa công khai P-256 của mạch, 65 byte. Mạch bắt đầu nháy hoặc hiện mã 3 chữ số ngẫu nhiên, mỗi số 1 đến 5, mỗi lần nối một mã mới |
+| 3 | app → mạch | HMAC(K, `"p"` + mã + nP) |
+| 4 | mạch → app | HMAC(K, `"e"` + mã + nE) |
+| 5 | app → mạch | nP, 16 byte ngẫu nhiên. Mạch kiểm tra tin 3; sai thì gửi 15 và ngắt |
+| 6 | mạch → app | nE, 16 byte. App kiểm tra tin 4; sai thì ngắt |
+| 7 | hai chiều | JSON mã hóa, chỉ nhận sau bước 6 |
+| 15 | mạch → app | lỗi: 1 = sai mã, 2 = lỗi khác |
+
+- K = SHA256(`"nha-ble-v1"` + bí mật ECDH 32 byte + khóa công khai app + khóa công khai mạch). HMAC là HMAC-SHA256.
+- Tin 7: AES-256-GCM, bản mã + tag 16 byte. Khóa chiều app → mạch là HMAC(K, `"phone"`), chiều mạch → app là HMAC(K, `"esp"`). Nonce 12 byte = bộ đếm big-endian, mỗi chiều đếm riêng từ 0.
+- Dữ liệu kiểm thử: `Tests/ble/vectors.txt`. Code mẫu: `esp-nha/nha_crypto.h`, `Sources/Nha/NhaBleCrypto.swift`.
+
+Lệnh JSON, mạch trả lời kèm lại `c`:
+1. `{"c":"info"}` → `{"c":"info","id","key","name","fw","nets":["WiFi nhà",…]}`
+2. `{"c":"wifi","ssid","pass","server":"http://192.168.1.20:8080"}` → `{"c":"wifi","wifi":true,"server":true}` sau khi thử nối thật (tối đa 40 giây)
+3. App thêm mạch vào máy chủ, rồi gửi `{"c":"save"}` → `{"c":"save","ok":true}`. Mạch lưu và khởi động lại.
+
 ## `POST /esp/sync`
 Mạch luôn là bên gọi, nên không cần mở cổng nào trên router.
 

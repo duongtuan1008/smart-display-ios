@@ -27,6 +27,10 @@ jobs:
         run: |
           xcrun swiftc -O -o placelink-check Sources/Watch/PlaceLink.swift Tests/placelink/main.swift
           ./placelink-check
+      - name: Kiểm tra mã hóa ghép Bluetooth
+        run: |
+          xcrun swiftc -O -o ble-check Sources/Nha/NhaBleCrypto.swift Tests/ble/main.swift
+          ./ble-check Tests/ble/vectors.txt
       - name: Kiểm tra máy chủ nhà
         run: python3 may-chu-nha/kiem_thu.py
       - name: Build (chưa ký)

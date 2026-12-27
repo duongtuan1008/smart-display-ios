@@ -35,7 +35,7 @@ struct NhaEspListView: View {
             .navigationTitle("Thiết bị")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Xong") { dismiss() } } }
-            .sheet(isPresented: $adding) { NhaPairView(store: store, pair: nil, done: load) }
+            .sheet(isPresented: $adding) { NhaBleView(store: store, done: load) }
             .confirmationDialog("Xóa \(remove?.name ?? "")?", isPresented: Binding(get: { remove != nil }, set: { if !$0 { remove = nil } }), titleVisibility: .visible) {
                 Button("Xóa", role: .destructive) {
                     if let d = remove { Task { await store.send("devices/\(d.id)/delete"); try? await store.loadDevices() } }
@@ -172,7 +172,7 @@ struct NhaPairView: View {
                         Button("Dán") { text = UIPasteboard.general.string ?? "" }
                         Button("Tiếp tục") { read() }.disabled(text.isEmpty)
                     } header: { Text("Link ghép của mạch") } footer: {
-                        Text("Mạch có màn hình: mở app Camera của iPhone và quét mã QR trên mạch.\n\nMạch không có màn hình: nối WiFi \"ESP-Nha-…\" của mạch, mở 192.168.4.1 bằng Safari rồi bấm \"Thêm vào app\".")
+                        Text("Mạch có màn hình: mở app Camera của iPhone, quét mã QR trên mạch rồi bấm mở app. Hoặc dán link ghép vào đây.")
                     }
                 }
                 NhaErrorText(error)

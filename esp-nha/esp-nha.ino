@@ -1,11 +1,13 @@
 /*
   Firmware chung cho các mạch ESP trong nhà (ESP32-CAM, ESP32-S3 CAM, công tắc rơ-le).
-  - Lần đầu bật: mạch tự tạo khóa riêng 32 byte và phát WiFi "ESP-Nha-XXXX" (mật khẩu 12345678).
-    Mở http://192.168.4.1 bằng Safari để thêm vào app và nhập WiFi nhà.
-  - Sau đó mạch chỉ nối tới máy chủ nhà, ký mọi yêu cầu bằng khóa của nó (docs/esp-protocol.md).
-  - Tạo khóa mới và cài lại từ đầu: rút, cắm nguồn 5 lần liên tiếp, mỗi lần để bật khoảng 2 giây.
+  - Lần đầu bật: mạch tự tạo khóa riêng 32 byte và chờ ghép qua Bluetooth trong 10 phút, đèn chớp nhẹ mỗi 2 giây.
+    Trong app SmartWatch: tab Nhà, Thêm mạch ESP, chọn mạch, đếm số lần đèn nháy rồi chọn WiFi.
+  - Ghép xong, mạch tắt hẳn Bluetooth, chỉ nối tới máy chủ nhà và ký mọi yêu cầu bằng khóa của nó.
+  - Cài lại từ đầu với khóa mới: rút, cắm nguồn 5 lần liên tiếp, mỗi lần để bật khoảng 2 giây.
+  Giao thức: docs/esp-protocol.md
 
-  Arduino IDE: gói "esp32" của Espressif bản 3.x, thư viện "ArduinoJson" bản 7.
+  Arduino IDE: gói "esp32" của Espressif, thư viện "ArduinoJson" bản 7.
+  Công cụ > Partition Scheme: chọn "Huge APP (3MB No OTA)".
 */
 
 // ====== CHỌN LOẠI MẠCH ======
@@ -15,17 +17,35 @@
 #endif
 
 #include <ArduinoJson.h>
-#include <DNSServer.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
-#include <WebServer.h>
 #include <WiFi.h>
 #include <esp_mac.h>
 #include <esp_random.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <mbedtls/base64.h>
-#include <mbedtls/md.h>
+#include <BLE2902.h>
+#include <BLEDevice.h>
+#include "nha_crypto.h"
+
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
+// Đèn báo khi ghép. RGB = đèn WS2812 trên mạch. Sửa cho đúng mạch của bạn, vì phải đếm số lần đèn nháy để ghép.
+#ifndef LED_PIN
+#if BOARD == 2
+#define LED_PIN 33
+#define LED_LOW 1   // đèn đỏ mặt sau, sáng khi chân ở mức thấp
+#elif CONFIG_IDF_TARGET_ESP32
+#define LED_PIN 2
+#elif CONFIG_IDF_TARGET_ESP32C6
+#define LED_PIN 8
+#define LED_RGB 1
+#else
+#define LED_PIN 48
+#define LED_RGB 1
+#endif
+#endif
 
 #define FW_VERSION "1.0"
 
@@ -49,9 +69,7 @@ String devId, keyText, wifiName, wifiPass, serverUrl;
 uint8_t key[32];
 int64_t clockOffset = 0, lastStamp = 0;
 char camToken[33] = "";
-bool portal = false;
-WebServer web(80);
-DNSServer dns;
+bool pairing = false;
 
 int64_t upMs() { return esp_timer_get_time() / 1000; }
 
@@ -64,13 +82,13 @@ String hex(const uint8_t *d, size_t n) {
 
 String sha256(const String &t) {
   uint8_t out[32];
-  mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t *)t.c_str(), t.length(), out);
+  nhaSha256((const uint8_t *)t.c_str(), t.length(), out);
   return hex(out, 32);
 }
 
 String sign(const String &t) {
   uint8_t out[32];
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, 32, (const uint8_t *)t.c_str(), t.length(), out);
+  nhaHmac(key, (const uint8_t *)t.c_str(), t.length(), out);
   return hex(out, 32);
 }
 
@@ -98,54 +116,235 @@ void loadIdentity() {
   keyText.replace('/', '_');
 }
 
-// ---------- Trang cài đặt lần đầu ----------
-String esc(String s) {
-  s.replace("&", "&amp;"); s.replace("<", "&lt;"); s.replace(">", "&gt;"); s.replace("\"", "&quot;"); s.replace("'", "&#39;");
-  return s;
+// ---------- Ghép qua Bluetooth ----------
+#define PAIR_SERVICE "7a0b1001-3c4d-4e5f-8a9b-5357415443a1"
+#define PAIR_WRITE "7a0b1002-3c4d-4e5f-8a9b-5357415443a1"
+#define PAIR_NOTIFY "7a0b1003-3c4d-4e5f-8a9b-5357415443a1"
+enum { M_PHONE_PUB = 1, M_ESP_PUB, M_PHONE_COMMIT, M_ESP_COMMIT, M_PHONE_NONCE, M_ESP_NONCE, M_SEALED, M_FAIL = 15 };
+
+struct Frame { uint16_t len; uint8_t d[200]; };  // len = 0: vừa nối, len = 1: vừa ngắt
+QueueHandle_t frames;
+BLEServer *bleServer = nullptr;
+BLECharacteristic *notifyChar = nullptr;
+NhaSession session;
+uint8_t msg[700], phoneCommit[32], espNonce[16];
+size_t msgLen = 0;
+char pin[4] = "";
+int stage = 0, wrongPins = 0;
+int64_t blinkStart = 0, linkStart = 0;
+
+void led(bool on) {
+#ifdef LED_RGB
+  rgbLedWrite(LED_PIN, 0, on ? 60 : 0, on ? 60 : 0);
+#elif defined(LED_LOW)
+  digitalWrite(LED_PIN, on ? LOW : HIGH);
+#else
+  digitalWrite(LED_PIN, on ? HIGH : LOW);
+#endif
 }
 
-void showPage(const String &note = "") {
-  String link = "smarthome://pair?id=" + devId + "&key=" + keyText + "&name=ESP-" + devId.substring(devId.length() - 4) + "&type=" TYPE;
-  String p = F("<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Cài mạch ESP</title>"
-               "<style>body{font:17px/1.5 -apple-system,sans-serif;max-width:430px;margin:0 auto;padding:20px;background:#07131c;color:#eaf4f8}"
-               "a.b,button{display:block;width:100%;box-sizing:border-box;padding:14px;border:0;border-radius:12px;background:#00e5ff;color:#001;font:600 17px -apple-system,sans-serif;text-align:center;text-decoration:none}"
-               "input{width:100%;box-sizing:border-box;padding:13px;margin:5px 0 14px;border-radius:10px;border:1px solid #4b7383;background:#0e212d;color:#fff;font-size:17px}"
-               "code{display:block;overflow-wrap:anywhere;font-size:13px;background:#0e212d;padding:10px;border-radius:8px;-webkit-user-select:all;user-select:all}h2{margin-top:32px}</style>");
-  if (note.length()) p += "<p><b>" + esc(note) + "</b></p>";
-  p += "<h2>1. Thêm vào app</h2><p>Mã mạch: " + devId + "</p><a class=b href='" + esc(link) + "'>Thêm vào app SmartWatch</a><p>Nếu bấm không mở app, chép link này rồi dán vào app:</p><code>" + esc(link) + "</code>";
-  p += F("<h2>2. Nối WiFi nhà</h2><form method=post action=/save><label>Tên WiFi (2.4 GHz)<input name=ssid required maxlength=32 list=l></label><datalist id=l>");
-  int n = WiFi.scanComplete();
-  for (int i = 0; i < n && i < 15; i++) p += "<option value=\"" + esc(WiFi.SSID(i)) + "\">";
-  p += F("</datalist><label>Mật khẩu WiFi<input name=pass type=password maxlength=63></label><label>Địa chỉ máy chủ nhà<input name=server required placeholder='192.168.1.20:8080' autocapitalize=off></label><button>Lưu và khởi động lại</button></form></html>");
-  web.sendHeader("Cache-Control", "no-store");
-  web.send(200, "text/html; charset=utf-8", p);
+// Chờ ghép: chớp nhẹ mỗi 2 giây. Đã nối: nháy 3 nhóm, mỗi nhóm 1 đến 5 lần, nghỉ dài rồi lặp lại.
+void updateLed() {
+  if (stage < 2 || stage > 4) return led(upMs() % 2000 < 60);
+  int total = 3000;
+  for (int i = 0; i < 3; i++) total += (pin[i] - '0') * 600 + 1400;
+  int t = (upMs() - blinkStart) % total;
+  for (int i = 0; i < 3; i++) {
+    int len = (pin[i] - '0') * 600;
+    if (t < len) return led(t % 600 < 280);
+    t -= len + 1400;
+    if (t < 0) break;
+  }
+  led(false);
 }
 
-void savePage() {
-  String s = web.arg("server");
-  s.trim();
-  while (s.endsWith("/")) s.remove(s.length() - 1);
-  if (!s.startsWith("http://")) s = "http://" + s;
-  if (web.arg("ssid").isEmpty() || s.length() < 10) return showPage("Điền đủ tên WiFi và địa chỉ máy chủ.");
-  prefs.putString("ssid", web.arg("ssid"));
-  prefs.putString("pass", web.arg("pass"));
-  prefs.putString("server", s);
-  web.send(200, "text/html; charset=utf-8", "<meta charset=utf-8><meta name=viewport content='width=device-width'><h2>Đã lưu.</h2><p>Mạch đang khởi động lại. Hãy nối iPhone về WiFi nhà rồi mở app.</p>");
-  delay(1500);
-  ESP.restart();
+void sendMsg(uint8_t type, const uint8_t *d, size_t n) {
+  size_t at = 0;
+  do {
+    uint8_t f[162];
+    size_t part = min((size_t)160, n - at);
+    f[0] = type;
+    f[1] = at + part == n;
+    memcpy(f + 2, d + at, part);
+    notifyChar->setValue(f, part + 2);
+    notifyChar->notify();
+    at += part;
+    delay(20);
+  } while (at < n);
 }
 
-void startPortal() {
-  portal = true;
-  WiFi.mode(WIFI_AP_STA);
-  String ap = "ESP-Nha-" + devId.substring(devId.length() - 4);
-  WiFi.softAP(ap.c_str(), "12345678");
-  WiFi.scanNetworks(true);
-  dns.start(53, "*", WiFi.softAPIP());
-  web.on("/save", HTTP_POST, savePage);
-  web.onNotFound([] { showPage(); });
-  web.begin();
-  Serial.printf("Cài đặt: nối WiFi %s, mở http://192.168.4.1\n", ap.c_str());
+void dropLink(uint8_t reason) {
+  sendMsg(M_FAIL, &reason, 1);
+  delay(200);
+  stage = 0;
+  session.end();
+  bleServer->disconnect(bleServer->getConnId());
+}
+
+void sendJson(JsonDocument &d) {
+  String t;
+  serializeJson(d, t);
+  static uint8_t out[1100];
+  size_t n = session.seal((const uint8_t *)t.c_str(), t.length(), out, sizeof out);
+  if (n) sendMsg(M_SEALED, out, n);
+}
+
+void onCommand(JsonDocument &in) {
+  String c = in["c"] | "";
+  JsonDocument out;
+  out["c"] = c;
+  if (c == "info") {
+    out["id"] = devId;
+    out["key"] = keyText;
+    out["name"] = "ESP-" + devId.substring(devId.length() - 4);
+    out["fw"] = FW_VERSION;
+    JsonArray nets = out["nets"].to<JsonArray>();
+    int n = WiFi.scanNetworks();
+    for (int i = 0; i < n && nets.size() < 10; i++) {
+      String name = WiFi.SSID(i);
+      bool seen = name.isEmpty();
+      for (JsonVariant v : nets) seen = seen || v.as<String>() == name;
+      if (!seen) nets.add(name);
+    }
+    WiFi.scanDelete();
+  } else if (c == "wifi") {
+    wifiName = in["ssid"] | "";
+    wifiPass = in["pass"] | "";
+    serverUrl = in["server"] | "";
+    WiFi.disconnect();
+    WiFi.begin(wifiName.c_str(), wifiPass.c_str());
+    int64_t end = upMs() + 20000;
+    while (WiFi.status() != WL_CONNECTED && upMs() < end) { updateLed(); delay(20); }
+    bool ok = WiFi.status() == WL_CONNECTED, reach = false;
+    if (ok) {
+      WiFiClient client;
+      HTTPClient http;
+      http.setConnectTimeout(5000);
+      if (http.begin(client, serverUrl + "/")) reach = http.GET() == 200;
+      http.end();
+    }
+    out["wifi"] = ok;
+    out["server"] = reach;
+  } else if (c == "save") {
+    bool ok = !wifiName.isEmpty() && !serverUrl.isEmpty();
+    if (ok) {
+      prefs.putString("ssid", wifiName);
+      prefs.putString("pass", wifiPass);
+      prefs.putString("server", serverUrl);
+    }
+    out["ok"] = ok;
+    sendJson(out);
+    if (ok) { delay(1000); ESP.restart(); }
+    return;
+  }
+  sendJson(out);
+}
+
+void onMessage(uint8_t type) {
+  if (type == M_PHONE_PUB && stage == 1 && msgLen == 65 && session.begin() && session.agree(msg)) {
+    uint8_t r[3];
+    do esp_fill_random(r, 3); while (r[0] >= 255 || r[1] >= 255 || r[2] >= 255);  // chia đều cho 5
+    for (int i = 0; i < 3; i++) pin[i] = '1' + r[i] % 5;
+    esp_fill_random(espNonce, 16);
+    blinkStart = upMs();
+    stage = 2;
+    return sendMsg(M_ESP_PUB, session.pub, 65);
+  }
+  if (type == M_PHONE_COMMIT && stage == 2 && msgLen == 32) {
+    memcpy(phoneCommit, msg, 32);
+    uint8_t c[32];
+    session.commit('e', pin, espNonce, c);
+    stage = 3;
+    return sendMsg(M_ESP_COMMIT, c, 32);
+  }
+  if (type == M_PHONE_NONCE && stage == 3 && msgLen == 16) {
+    uint8_t c[32];
+    if (!session.commit('p', pin, msg, c) || !nhaEqual(c, phoneCommit, 32)) {
+      wrongPins++;
+      return dropLink(1);
+    }
+    stage = 5;
+    return sendMsg(M_ESP_NONCE, espNonce, 16);
+  }
+  if (type == M_SEALED && stage == 5) {
+    static uint8_t plain[sizeof msg];
+    size_t n = 0;
+    JsonDocument d;
+    if (session.open(msg, msgLen, plain, sizeof plain, &n) && !deserializeJson(d, (const char *)plain, n)) return onCommand(d);
+  }
+  dropLink(2);
+}
+
+class PairServer : public BLEServerCallbacks {
+  void onConnect(BLEServer *) override { Frame f; f.len = 0; xQueueSend(frames, &f, 0); }
+  void onDisconnect(BLEServer *) override { Frame f; f.len = 1; xQueueSend(frames, &f, 0); }
+};
+class PairWrite : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *c) override {
+    Frame f;
+    f.len = c->getLength();
+    if (f.len < 2 || f.len > sizeof f.d) return;
+    memcpy(f.d, c->getData(), f.len);
+    xQueueSend(frames, &f, 0);
+  }
+};
+
+void startPairing() {
+  pairing = true;
+#ifndef LED_RGB
+  pinMode(LED_PIN, OUTPUT);
+#endif
+  led(false);
+  frames = xQueueCreate(8, sizeof(Frame));
+  String name = "Nha-" TYPE "-" + devId.substring(devId.length() - 4);
+  BLEDevice::init(name.c_str());
+  BLEDevice::setMTU(200);
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new PairServer());
+  BLEService *sv = bleServer->createService(PAIR_SERVICE);
+  sv->createCharacteristic(PAIR_WRITE, BLECharacteristic::PROPERTY_WRITE)->setCallbacks(new PairWrite());
+  notifyChar = sv->createCharacteristic(PAIR_NOTIFY, BLECharacteristic::PROPERTY_NOTIFY);
+  notifyChar->addDescriptor(new BLE2902());
+  sv->start();
+  BLEAdvertising *ad = BLEDevice::getAdvertising();
+  ad->addServiceUUID(PAIR_SERVICE);
+  ad->setScanResponse(true);
+  BLEDevice::startAdvertising();
+  Serial.printf("Chờ ghép qua Bluetooth: %s\n", name.c_str());
+}
+
+void stopPairing(const char *why) {
+  BLEDevice::deinit(true);
+  pairing = false;
+  led(false);
+  Serial.printf("Đã tắt Bluetooth (%s). Rút và cắm lại nguồn để ghép.\n", why);
+}
+
+void pairingLoop() {
+  Frame f;
+  while (xQueueReceive(frames, &f, 0)) {
+    if (f.len < 2) {
+      session.end();
+      msgLen = 0;
+      stage = f.len == 0 ? 1 : 0;
+      linkStart = upMs();
+      if (f.len == 1) {
+        if (wrongPins >= 3) return stopPairing("nhập sai mã 3 lần");
+        delay(200);
+        BLEDevice::startAdvertising();
+      }
+      continue;
+    }
+    if (stage == 0) continue;
+    size_t n = f.len - 2;
+    if (msgLen + n > sizeof msg) { msgLen = 0; dropLink(2); continue; }
+    memcpy(msg + msgLen, f.d + 2, n);
+    msgLen += n;
+    if (f.d[1]) { onMessage(f.d[0]); msgLen = 0; }
+  }
+  updateLed();
+  if (stage && stage < 5 && upMs() - linkStart > 120000) dropLink(2);  // nối mà không nhập mã
+  if (!stage && upMs() > 600000) stopPairing("quá 10 phút");
 }
 
 // ---------- Camera ----------
@@ -293,6 +492,7 @@ void setup() {
 #if BOARD == 1
   for (auto &r : relays) { digitalWrite(r.pin, r.activeLow ? HIGH : LOW); pinMode(r.pin, OUTPUT); setRelay(r, false); }
 #endif
+  psa_crypto_init();
   prefs.begin("nha");
   // Cắm lại nguồn 5 lần liên tiếp thì xóa hết. Không tính những lần tự khởi động lại do nguồn yếu.
   int boots = esp_reset_reason() == ESP_RST_POWERON ? prefs.getInt("boots", 0) + 1 : 0;
@@ -305,7 +505,7 @@ void setup() {
   wifiPass = prefs.getString("pass", "");
   serverUrl = prefs.getString("server", "");
   Serial.printf("\nMạch %s, bản " FW_VERSION "\n", devId.c_str());
-  if (wifiName.isEmpty() || serverUrl.isEmpty()) return startPortal();
+  if (wifiName.isEmpty() || serverUrl.isEmpty()) return startPairing();
 
   WiFi.setAutoReconnect(true);
   WiFi.setSleep(false);
@@ -321,6 +521,6 @@ void setup() {
 void loop() {
   static bool cleared = false;
   if (!cleared && millis() > 8000) { prefs.putInt("boots", 0); cleared = true; }
-  if (portal) { dns.processNextRequest(); web.handleClient(); }
-  delay(portal ? 2 : 50);
+  if (pairing) pairingLoop();
+  delay(pairing ? 5 : 50);
 }
