@@ -4,6 +4,8 @@ import Foundation
 /// Nối Bluetooth (BLE) với đồng hồ SmartWatch ESP32-S3. Giao thức: docs/watch-ble-protocol.md
 final class WatchBLE: NSObject, ObservableObject {
     enum State: Equatable { case off, idle, scanning, connecting, connected }
+    /// Dùng chung để Trang chủ cũng hiện được đồng hồ đang nối hay không.
+    static let shared = WatchBLE()
 
     static let service = CBUUID(string: "7A0B0001-3C4D-4E5F-8A9B-5357415443A1")
     static let ctrlID = CBUUID(string: "7A0B0002-3C4D-4E5F-8A9B-5357415443A1")

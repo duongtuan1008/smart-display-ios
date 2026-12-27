@@ -4,6 +4,7 @@ import SwiftUI
 struct NhaGate: View {
     @ObservedObject var store: NhaStore
     var pairWaiting: Bool
+    var openWatch: () -> Void
     @State private var started = ProcessInfo.processInfo.environment["NHA_PAGE"] == "login"
     @State private var guide = false
 
@@ -16,6 +17,7 @@ struct NhaGate: View {
                     VStack(spacing: 18) {
                         NhaLogo(size: 84).foregroundColor(Nha.blue).padding(.top, 36)
                         content
+                        Button(action: openWatch) { Label("Dùng đồng hồ", systemImage: "applewatch").frame(minHeight: 44) }
                     }
                     .padding(.horizontal, 24)
                     .padding(.bottom, 24)
@@ -43,6 +45,7 @@ struct NhaGate: View {
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .background(Color.white.opacity(0.2), in: Capsule())
             }
+            Button(action: openWatch) { Label("Dùng đồng hồ", systemImage: "applewatch").font(.headline).frame(minHeight: 44) }
         }
         .buttonStyle(.plain)
         .foregroundColor(.white)
@@ -142,6 +145,9 @@ struct NhaLoginForm: View {
 struct NhaHomeView: View {
     @ObservedObject var store: NhaStore
     @Binding var tab: Int
+    /// Đang mở trang đồng hồ che phía trước.
+    var hidden: Bool
+    var openWatch: () -> Void
     var add: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var fullscreen: NhaDevice?
@@ -223,25 +229,26 @@ struct NhaHomeView: View {
                 }
             }
         }
-        if !switches.isEmpty {
-            HStack {
-                Text("Thiết bị của bạn").font(.title3.bold()).foregroundColor(Nha.text)
-                Spacer()
+        HStack {
+            Text("Thiết bị của bạn").font(.title3.bold()).foregroundColor(Nha.text)
+            Spacer()
+            if !switches.isEmpty {
                 Button { control = true } label: {
                     HStack(spacing: 4) { Text("Xem tất cả"); Image(systemName: "chevron.right").font(.caption.bold()) }
                         .font(.subheadline).frame(minHeight: 44)
                 }
             }
-            .padding(.bottom, -10)
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(switches.prefix(6)) { d in NhaSwitchTile(device: d, store: store) { control = true } }
-            }
+        }
+        .padding(.bottom, switches.isEmpty ? 0 : -10)
+        LazyVGrid(columns: columns, spacing: 12) {
+            NhaWatchTile(open: openWatch)
+            ForEach(switches.prefix(7)) { d in NhaSwitchTile(device: d, store: store) { control = true } }
         }
         if !cameras.isEmpty {
             Label("Camera an ninh", systemImage: "camera.fill").font(.title3.bold()).foregroundColor(Nha.text)
             ForEach(cameras) { d in
                 // Khi mở toàn màn hình thì dừng hình nhỏ để đỡ tốn 4G.
-                NhaCameraCard(device: d, store: store, paused: fullscreen != nil || scenePhase != .active) { fullscreen = d }
+                NhaCameraCard(device: d, store: store, paused: hidden || fullscreen != nil || scenePhase != .active) { fullscreen = d }
             }
         }
         if store.me?.isOwner == true && !store.devices.isEmpty {
@@ -321,6 +328,28 @@ struct NhaSwitchTile: View {
                 .accessibilityLabel((device.isOn ? "Tắt " : "Bật ") + device.name)
             }
         }
+    }
+}
+
+/// Đồng hồ S3 nối thẳng với iPhone qua Bluetooth, nên trạng thái lấy từ Bluetooth chứ không từ máy chủ.
+struct NhaWatchTile: View {
+    var open: () -> Void
+    @ObservedObject private var ble = WatchBLE.shared
+
+    var body: some View {
+        let on = ble.state == .connected
+        Button(action: open) {
+            VStack(spacing: 6) {
+                Image(systemName: "applewatch").font(.system(size: 28)).foregroundColor(on ? Nha.blue : Nha.dim).frame(height: 34)
+                Text(on && !ble.watchName.isEmpty ? ble.watchName : "Đồng hồ S3")
+                    .font(.subheadline.weight(.semibold)).foregroundColor(Nha.text).lineLimit(1).minimumScaleFactor(0.8)
+                Text(on ? "Đã nối Bluetooth" : ble.state == .off ? "Bluetooth đang tắt" : ble.state == .idle ? "Chưa nối" : "Đang tìm…")
+                    .font(.footnote).foregroundColor(on ? Nha.green : Nha.dim)
+            }
+            .frame(maxWidth: .infinity)
+            .nhaCard(12)
+        }
+        .buttonStyle(.plain)
     }
 }
 

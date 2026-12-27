@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Màn hình điều khiển đồng hồ SmartWatch ESP32-S3 qua Bluetooth: ảnh, bản đồ, lời nhắn, Gemini.
 struct WatchView: View {
-    @StateObject private var ble = WatchBLE()
+    @StateObject private var ble = WatchBLE.shared
     @StateObject private var nav = Navigator()
     @StateObject private var taskStore = TaskStore()
     @State private var newTask = ""

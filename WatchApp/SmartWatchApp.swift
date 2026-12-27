@@ -16,38 +16,44 @@ struct SmartWatchApp: App {
     }
 }
 
-/// Trang chủ, Thống kê, Thông báo, Đồng hồ, Cài đặt. Chưa đăng nhập nhà thì chỉ có Nhà và Đồng hồ.
+/// Trang chủ, Thống kê, Thông báo, Cài đặt. Đồng hồ là một thiết bị, mở từ Trang chủ hoặc từ màn hình chào.
 struct WatchTabs: View {
     @StateObject private var store = NhaStore()
     @AppStorage(Nha.darkKey) private var dark = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var pair: NhaPair?
     @State private var adding = false
-    @State private var tab = WatchTabs.firstTab
-
-    private static let watchTab = 3
-    /// Bản chụp ảnh tự động (-demo) mở thẳng phần đồng hồ, trừ khi đang chụp phần nhà.
-    private static var firstTab: Int {
-        let p = ProcessInfo.processInfo
-        return p.arguments.contains("-demo") && p.environment["NHA_PAGE"] == nil ? watchTab : 0
-    }
+    @State private var tab = 0
+    /// Bản chụp ảnh tự động (-demo) mở thẳng trang đồng hồ, trừ khi đang chụp phần nhà.
+    @State private var showWatch = ProcessInfo.processInfo.arguments.contains("-demo") && ProcessInfo.processInfo.environment["NHA_PAGE"] == nil
 
     var body: some View {
-        TabView(selection: $tab) {
-            if store.phase == .ready {
-                NhaHomeView(store: store, tab: $tab) { adding = true }.tabItem { Label("Trang chủ", systemImage: "house.fill") }.tag(0)
-                NhaStatsView(store: store).tabItem { Label("Thống kê", systemImage: "chart.bar.fill") }.tag(1)
-                NhaNoticesView(store: store).tabItem { Label("Thông báo", systemImage: "bell.fill") }.badge(store.unread).tag(2)
-            } else {
-                NhaGate(store: store, pairWaiting: pair != nil).tabItem { Label("Nhà", systemImage: "house.fill") }.tag(0)
+        ZStack {
+            Group {
+                if store.phase == .ready { tabs } else {
+                    NhaGate(store: store, pairWaiting: pair != nil) { showWatch = true }
+                }
             }
-            WatchView().tabItem { Label("Đồng hồ", systemImage: "applewatch") }.tag(Self.watchTab)
-            if store.phase == .ready {
-                NhaSettingsView(store: store) { adding = true }.tabItem { Label("Cài đặt", systemImage: "gearshape.fill") }.tag(4)
+            .accessibilityHidden(showWatch)
+            // Trang đồng hồ luôn được giữ lại phía sau, để đóng trang này thì Bluetooth và chỉ đường vẫn chạy.
+            VStack(spacing: 0) {
+                HStack {
+                    Button { showWatch = false } label: {
+                        Label("Trang chủ", systemImage: "chevron.left").font(.headline).frame(minHeight: 44)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                WatchView()
             }
+            .background(TechBackground().ignoresSafeArea())
+            .accentColor(Tech.cyan)
+            .opacity(showWatch ? 1 : 0)
+            .allowsHitTesting(showWatch)
+            .accessibilityHidden(!showWatch)
         }
-        .accentColor(tab == Self.watchTab ? Tech.cyan : Nha.blue)
-        .preferredColorScheme(tab == Self.watchTab || dark ? .dark : .light)
+        .accentColor(Nha.blue)
+        .preferredColorScheme(showWatch || dark ? .dark : .light)
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             #if DEBUG
@@ -59,7 +65,7 @@ struct WatchTabs: View {
         .onChange(of: store.phase) { p in
             if p != .ready {
                 adding = false
-                if tab != Self.watchTab { tab = 0 }
+                tab = 0
             }
         }
         .alert("Nhà", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
@@ -76,6 +82,16 @@ struct WatchTabs: View {
             guard let p = NhaPair(url.absoluteString) else { return }
             pair = p
             tab = 0
+            showWatch = false
+        }
+    }
+
+    private var tabs: some View {
+        TabView(selection: $tab) {
+            NhaHomeView(store: store, tab: $tab, hidden: showWatch, openWatch: { showWatch = true }) { adding = true }.tabItem { Label("Trang chủ", systemImage: "house.fill") }.tag(0)
+            NhaStatsView(store: store).tabItem { Label("Thống kê", systemImage: "chart.bar.fill") }.tag(1)
+            NhaNoticesView(store: store).tabItem { Label("Thông báo", systemImage: "bell.fill") }.badge(store.unread).tag(2)
+            NhaSettingsView(store: store, openWatch: { showWatch = true }) { adding = true }.tabItem { Label("Cài đặt", systemImage: "gearshape.fill") }.tag(4)
         }
     }
 

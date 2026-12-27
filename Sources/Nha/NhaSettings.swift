@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NhaSettingsView: View {
     @ObservedObject var store: NhaStore
+    var openWatch: () -> Void
     var add: () -> Void
     @AppStorage(Nha.darkKey) private var dark = false
     @State private var page: Page?
@@ -33,6 +34,7 @@ struct NhaSettingsView: View {
                             row("Mọi người và quyền", "person.2.fill") { page = .people }
                             row("Lịch sử hoạt động", "clock.fill") { page = .log }
                         }
+                        row("Đồng hồ S3", "applewatch", action: openWatch)
                         row("Mật khẩu và xác thực 2 bước", "lock.fill") { page = .account }
                         Toggle(isOn: $dark) { label("Giao diện tối", dark ? "moon.fill" : "sun.max.fill") }
                             .tint(Nha.blue).frame(minHeight: 54)
