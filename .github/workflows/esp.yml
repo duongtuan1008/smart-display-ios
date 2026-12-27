@@ -40,3 +40,19 @@ jobs:
           name: ${{ matrix.target.name }}
           path: out/*.merged.bin
           if-no-files-found: error
+  phat-hanh:
+    needs: [crypto, esp]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: out}
+      - run: |
+          mkdir bin
+          for d in out/*/; do cp "$d"*.merged.bin "bin/$(basename "$d").bin"; done
+          gh release view esp-nha-latest >/dev/null 2>&1 || gh release create esp-nha-latest --prerelease --target "$GITHUB_SHA" --title "Firmware ESP nhà" --notes "File gộp, nạp vào địa chỉ 0x0. Tự tạo từ nhánh $GITHUB_REF_NAME."
+          gh release upload esp-nha-latest bin/*.bin --clobber
