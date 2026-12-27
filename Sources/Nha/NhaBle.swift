@@ -55,6 +55,11 @@ final class NhaBle: NSObject, ObservableObject {
         guard central?.state == .poweredOn, step == .scan else { return }
         found = []
         central?.scanForPeripherals(withServices: [Self.service])
+        // Đồng hồ đang nối sẵn với iPhone thường không quảng bá nữa, nên lấy thêm từ danh sách đang nối.
+        for p in central?.retrieveConnectedPeripherals(withServices: [Self.service]) ?? [] {
+            peripherals[p.identifier] = p
+            found.append(Found(id: p.identifier, name: p.name ?? "Đồng hồ đang nối", rssi: -50))
+        }
     }
 
     func stop() {
