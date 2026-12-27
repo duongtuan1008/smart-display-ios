@@ -270,6 +270,8 @@ def api_status(app, h, user, body):
 
 
 def api_setup(app, h, user, body):
+    if h.headers.get("Tailscale-Funnel-Request"):
+        raise ApiError(403, "Tạo tài khoản chủ nhà khi đang ở cùng mạng với máy chủ.")
     keys = ("setup",)
     app.check_locked(*keys)
     with app.lock:
@@ -590,7 +592,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def client_ip(self):
-        return self.client_address[0]
+        # Tailscale chạy trên chính máy này và luôn tự ghi lại X-Forwarded-For, nên chỉ tin header đó khi kết nối đến từ loopback.
+        ip = self.client_address[0]
+        if ip == "127.0.0.1":
+            return self.headers.get("X-Forwarded-For", "").split(",")[-1].strip()[:45] or ip
+        return ip
 
     def token(self):
         kind, _, value = self.headers.get("Authorization", "").partition(" ")

@@ -15,11 +15,11 @@ import server
 
 class Client:
     def __init__(self, port):
-        self.port, self.token = port, ""
+        self.port, self.token, self.extra = port, "", {}
 
     def call(self, path, body=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
-        head = {"Authorization": "Bearer " + self.token}
+        head = {"Authorization": "Bearer " + self.token, **self.extra}
         c.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), head)
         r = c.getresponse()
         data = r.read()
@@ -158,6 +158,16 @@ class Test(unittest.TestCase):
         for _ in range(server.FAIL_LIMIT):
             self.assertEqual(c.call("/api/login", {"name": "chu", "password": "sai"})[0], 401)
         self.assertEqual(c.call("/api/login", {"name": "chu", "password": PW})[0], 429)
+
+    def test_lockout_behind_funnel_is_per_client(self):
+        attacker, other = self.client(), self.client()
+        attacker.extra = {"X-Forwarded-For": "203.0.113.5", "Tailscale-Funnel-Request": "?1"}
+        other.extra = {"X-Forwarded-For": "203.0.113.9", "Tailscale-Funnel-Request": "?1"}
+        for i in range(5):
+            attacker.call("/api/login", {"name": "la%d" % i, "password": "sai-mat-khau"})
+        self.assertEqual(attacker.call("/api/login", {"name": "chu", "password": PW})[0], 429)
+        self.assertEqual(other.call("/api/login", {"name": "chu", "password": PW})[0], 200)
+        self.assertEqual(other.call("/api/setup", {"code": "1", "name": "x", "password": PW})[0], 403)
 
     def test_totp(self):
         # vi du trong RFC 6238

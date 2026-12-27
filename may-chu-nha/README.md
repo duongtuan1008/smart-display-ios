@@ -11,6 +11,9 @@ Máy chủ nhỏ đứng giữa app iPhone (tab **Nhà**) và các camera ESP32-
 ## Chạy trên Raspberry Pi
 Chép thư mục này sang Pi rồi chạy `sh cai-raspberry-pi.sh`. Máy chủ sẽ tự chạy lại mỗi khi Pi khởi động. Xem lại mã cài đặt: `journalctl -u nha -o cat`.
 
+## Xem từ mạng khác (4G, WiFi nơi khác)
+**Không mở cổng router tới máy chủ hay camera.** Tạo tài khoản chủ nhà trước, rồi chạy `sh mo-tu-xa.sh` trên Pi. Lệnh này cài Tailscale và bật Funnel: app vào nhà qua một địa chỉ HTTPS dạng `https://ten-may.ten-mang.ts.net`, iPhone không phải cài thêm gì. Ai biết địa chỉ cũng thấy được trang đăng nhập, nên hãy đặt mật khẩu dài và bật mã 6 số. Tắt: `sudo tailscale funnel reset`.
+
 ## Thêm mạch ESP thật
 1. Mở `esp-nha/esp-nha.ino` bằng Arduino IDE (gói esp32 bản **3.3.13**, thư viện ArduinoJson bản 7). Sửa dòng `#define BOARD`: 1 = công tắc rơ-le, 2 = ESP32-CAM AI Thinker, 3 = ESP32-S3 CAM. Chọn **Partition Scheme: Huge APP**. Nạp vào mạch.
 2. Cắm nguồn, đèn trên mạch chớp nhẹ mỗi 2 giây.
@@ -31,6 +34,6 @@ Quyền được kiểm tra ở mỗi khung hình, nên bỏ quyền là mất h
 ## Bản thử chưa có
 - Firmware ESP chưa chạy thử trên mạch thật.
 - Chưa ghi hình.
-- Chỉ dùng trong WiFi nhà. **Không mở cổng router tới máy chủ hay camera.** Trong WiFi nhà, dữ liệu đi bằng HTTP; khi xem từ ngoài sẽ dùng HTTPS.
+- Trong WiFi nhà, dữ liệu đi bằng HTTP.
 
 Dữ liệu nằm trong `du_lieu/nha.db`; đừng gửi tệp này cho ai. Kiểm thử: `python kiem_thu.py`.
