@@ -40,6 +40,8 @@ final class NhaBle: NSObject, ObservableObject {
     private static let notifyID = CBUUID(string: "7A0B1003-3C4D-4E5F-8A9B-5357415443A1")
     private enum Msg: UInt8 { case phonePub = 1, espPub, phoneCommit, espCommit, phoneNonce, espNonce, sealed, fail = 15 }
 
+    private static let refused = "Mạch từ chối ghép. Nếu là đồng hồ: vào Cài đặt, Thiết bị, bấm Ghép lại, thử lại trong app rồi bấm Cho phép trên đồng hồ."
+
     private var central: CBCentralManager?
     private var peripherals: [UUID: CBPeripheral] = [:]
     private var link: CBPeripheral?
@@ -244,7 +246,16 @@ extension NhaBle: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     nonisolated func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
         let on = c.isNotifying
-        Task { @MainActor in if link === p, on { await hello() } }
+        Task { @MainActor in
+            guard link === p else { return }
+            if on { await hello() } else { drop("Mạch không mở được kênh ghép. Tắt rồi bật lại Bluetooth trên iPhone và thử lại.") }
+        }
+    }
+
+    /// Mạch từ chối tin vừa gửi thì báo ngay, không chờ hết giờ.
+    nonisolated func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
+        guard error != nil else { return }
+        Task { @MainActor in if link === p { drop(Self.refused) } }
     }
 
     nonisolated func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
@@ -257,7 +268,7 @@ extension NhaBle: CBCentralManagerDelegate, CBPeripheralDelegate {
             let whole = inbox
             inbox = Data()
             if bytes[0] == Msg.fail.rawValue {
-                drop(whole.first == 1 ? "Mã không đúng. Chọn lại mạch và đếm lần nữa. Sai 3 lần thì phải rút và cắm lại nguồn mạch." : "Mạch từ chối. Thử lại.")
+                drop(whole.first == 1 ? "Mã không đúng. Chọn lại mạch và đếm lần nữa. Sai 3 lần thì phải rút và cắm lại nguồn mạch." : Self.refused)
             } else if let w = waiter, w.type.rawValue == bytes[0] {
                 waiter = nil
                 w.done.resume(returning: whole)
