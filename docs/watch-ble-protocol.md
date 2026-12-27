@@ -9,6 +9,7 @@ Tất cả số nhiều byte đều là little-endian.
 | CTRL | `7A0B0002-3C4D-4E5F-8A9B-5357415443A1` | write (có phản hồi) | Lệnh JSON UTF-8, tối đa 512 byte |
 | DATA | `7A0B0003-3C4D-4E5F-8A9B-5357415443A1` | write without response | Khối dữ liệu ảnh |
 | STAT | `7A0B0004-3C4D-4E5F-8A9B-5357415443A1` | notify | Trạng thái JSON từ đồng hồ |
+| AUDIO | `7A0B0005-3C4D-4E5F-8A9B-5357415443A1` | notify | Tiếng nói từ mic đồng hồ (nhị phân) |
 
 ## Lệnh trên CTRL (điện thoại → đồng hồ)
 - `{"t":"img","size":N,"fmt":"jpeg","w":320,"h":240,"save":false}`: bắt đầu gửi ảnh. N tối đa 200000 byte.
@@ -25,6 +26,12 @@ Tất cả số nhiều byte đều là little-endian.
   - Đồng hồ vẽ bản đồ nền từ thẻ nhớ (ô OSM z/x/y). Trên nền đó vẽ tuyến màu xanh, mũi tên vị trí xoay theo hdg, và một băng chỉ dẫn ở trên (mũi tên rẽ, khoảng cách, tên đường). Bản đồ cuộn theo vị trí.
 - `{"t":"nav_end"}`: kết thúc chỉ đường.
 - Nếu người dùng bật "Gửi kèm ảnh bản đồ", iPhone gửi thêm ảnh 320x240 có vẽ tuyến khoảng mỗi 8 giây, theo đường `img` như bình thường.
+
+### Hỏi Gemini bằng giọng nói
+- Đồng hồ → điện thoại (STAT): `{"t":"voice","rate":16000,"fmt":"adpcm"}` khi bắt đầu thu, `{"t":"voice_end","n":<số gói>}` khi thả nút hoặc hết 15 giây, `{"t":"voice_cancel"}` khi hủy.
+- Dữ liệu tiếng nói đi qua AUDIO. Mỗi gói: `[u16 seq][4 byte trạng thái][IMA ADPCM 4 bit]`, mono 16 kHz, tối đa MTU-3 byte. Trạng thái gồm i16 predictor, u8 step index và u8 0, là giá trị trước nibble đầu. Nibble thấp của mỗi byte là mẫu trước. Vì mỗi gói tự mang trạng thái nên mất gói không làm hỏng gói sau.
+- Điện thoại → đồng hồ: `{"t":"thinking"}` khi đang hỏi Gemini, sau đó `ans` như trên. Ở `ans`, trường q là câu Gemini nghe được.
+- Nếu bật "Đọc câu trả lời", điện thoại gửi `{"t":"tts","size":N,"fmt":"adpcm","rate":16000}`. Dữ liệu đi qua DATA giống ảnh: đồng hồ báo ready, ack từng phần, rồi điện thoại gửi end kèm crc. Dữ liệu là các khối 256 byte, mỗi khối có 4 byte trạng thái như trên. Đồng hồ phát qua loa và dừng khi chạm màn hình.
 
 ## DATA
 Mỗi lần ghi gồm: `offset` (uint32) + dữ liệu (tối đa MTU-3-4 byte).

@@ -15,6 +15,10 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate
+      - name: Kiểm tra ADPCM (giọng nói đồng hồ)
+        run: |
+          xcrun swiftc -O -o adpcm-check Sources/Watch/Voice.swift Tests/adpcm/main.swift
+          ./adpcm-check
       - name: Build (chưa ký)
         run: |
           xcodebuild -project SmartDisplay.xcodeproj -scheme SmartDisplay -configuration Release \

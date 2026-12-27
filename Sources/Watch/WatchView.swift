@@ -27,6 +27,9 @@ struct WatchView: View {
     @State private var showSettings = false
     @State private var status: String?
     @State private var locator = OneShotLocation()
+    @State private var speech = SpeechMaker()
+    /// Đọc câu trả lời Gemini qua loa đồng hồ.
+    @AppStorage("watch.speakAnswers") private var speakAnswers = true
 
     /// Chạy app với tham số -demo để chụp ảnh giao diện khi chưa có đồng hồ.
     private let demo = ProcessInfo.processInfo.arguments.contains("-demo")
@@ -104,6 +107,11 @@ struct WatchView: View {
                 ble.pendingQuestion = nil
                 question = q
                 Task { await ask(q) }
+            }
+            .onChange(of: ble.pendingVoice) { pcm in
+                guard let pcm, !asking else { return }
+                ble.pendingVoice = nil
+                Task { await askVoice(pcm) }
             }
             .onChange(of: ble.locationRequested) { requested in
                 guard requested else { return }
@@ -357,7 +365,11 @@ struct WatchView: View {
                 }
                 .disabled(asking || question.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            Text("Câu hỏi gõ trên đồng hồ cũng được iPhone trả lời và gửi về đồng hồ.")
+            if ble.listening {
+                HStack { Image(systemName: "waveform").foregroundColor(.purple); Text("Đồng hồ đang nghe...").foregroundColor(.secondary) }
+            }
+            Toggle("Đọc câu trả lời qua loa đồng hồ", isOn: $speakAnswers)
+            Text("Giữ nút mic trên đồng hồ để hỏi bằng giọng nói. iPhone gửi tiếng nói cho Gemini, rồi gửi câu trả lời về đồng hồ. Câu hỏi gõ trên đồng hồ cũng vậy.")
                 .font(.footnote).foregroundColor(.secondary)
         }
     }
@@ -409,16 +421,46 @@ struct WatchView: View {
         lastQuestion = q
         question = ""
         defer { asking = false }
+        if ble.state == .connected { _ = await ble.sendJSON(["t": "thinking"]) }
         do {
             let text = try await Gemini.ask(q)
             answer = text
-            if ble.state == .connected { _ = await ble.sendAnswer(question: q, text: text) }
+            await deliver(question: q, answer: text)
         } catch {
             answer = ""
             let msg = error.localizedDescription
             if ble.state == .connected { _ = await ble.sendAnswer(question: q, text: "Lỗi: " + msg) }
             status = msg
         }
+    }
+
+    /// Câu hỏi nói vào mic đồng hồ.
+    private func askVoice(_ pcm: [Int16]) async {
+        asking = true
+        lastQuestion = "🎤 Đang nghe câu hỏi..."
+        answer = ""
+        defer { asking = false }
+        if ble.state == .connected { _ = await ble.sendJSON(["t": "thinking"]) }
+        do {
+            let (q, a) = try await Gemini.ask(audioWAV: ADPCM.wav(pcm))
+            lastQuestion = q.isEmpty ? "🎤 (không nghe rõ)" : q
+            answer = a
+            await deliver(question: q.isEmpty ? "🎤" : q, answer: a)
+        } catch {
+            let msg = error.localizedDescription
+            lastQuestion = "🎤"
+            if ble.state == .connected { _ = await ble.sendAnswer(question: "🎤", text: "Lỗi: " + msg) }
+            status = msg
+        }
+    }
+
+    /// Gửi chữ trả lời về đồng hồ, rồi đọc thành tiếng nếu bật.
+    private func deliver(question: String, answer text: String) async {
+        guard ble.state == .connected else { return }
+        _ = await ble.sendAnswer(question: question, text: text)
+        guard speakAnswers else { return }
+        let pcm = await speech.pcm(for: text, language: Gemini.speechLanguage(for: text))
+        if !pcm.isEmpty { _ = await ble.sendSpeech(pcm) }
     }
 
     private func sendLocation(quiet: Bool) async {

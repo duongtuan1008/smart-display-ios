@@ -46,19 +46,46 @@ enum Gemini {
     }
 
     static func ask(_ question: String) async throws -> String {
+        try await generate(parts: [["text": question]], json: false)
+    }
+
+    /// Câu hỏi nói vào mic đồng hồ: Gemini nghe file WAV, trả về câu nghe được và câu trả lời.
+    static func ask(audioWAV: Data) async throws -> (question: String, answer: String) {
+        let prompt = "Đây là câu hỏi người dùng nói vào đồng hồ. Trả về JSON {\"q\": câu hỏi đã nghe được, đúng nguyên văn, \"a\": câu trả lời}. Nếu không nghe rõ thì để q rỗng và a là lời nhờ nói lại."
+        let raw = try await generate(parts: [["inline_data": ["mime_type": "audio/wav", "data": audioWAV.base64EncodedString()]],
+                                             ["text": prompt]], json: true)
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
+            return ("", raw)
+        }
+        let q = (obj["q"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = (obj["a"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !a.isEmpty else { throw Failure(text: "Gemini không trả lời câu này.") }
+        return (q, a)
+    }
+
+    /// Ngôn ngữ đọc câu trả lời: tiếng Việt nếu có dấu tiếng Việt, còn lại tiếng Anh.
+    static func speechLanguage(for text: String) -> String {
+        let vi = "ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ"
+        return text.lowercased().contains(where: { vi.contains($0) }) ? "vi-VN" : "en-US"
+    }
+
+    private static func generate(parts: [[String: Any]], json: Bool) async throws -> String {
         guard let key = Keychain.get(keyAccount), !key.isEmpty else {
             throw Failure(text: "Chưa có khóa Gemini. Vào tab Đồng hồ, mục Gemini để nhập khóa.")
         }
         let name = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? defaultModel
         var req = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(name):generateContent")!)
         req.httpMethod = "POST"
-        req.timeoutInterval = 40
+        req.timeoutInterval = 60
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        // Model mới có "suy nghĩ" tính vào maxOutputTokens, nên để rộng; độ dài câu trả lời do lời dặn quyết định.
+        var config: [String: Any] = ["maxOutputTokens": 2048, "temperature": 0.6]
+        if json { config["responseMimeType"] = "application/json" }
         let body: [String: Any] = [
             "systemInstruction": ["parts": [["text": "Bạn là trợ lý trên đồng hồ thông minh. Trả lời ngắn gọn, tối đa 5 câu, bằng ngôn ngữ của câu hỏi, không dùng Markdown."]]],
-            "contents": [["role": "user", "parts": [["text": question]]]],
-            "generationConfig": ["maxOutputTokens": 400, "temperature": 0.6]
+            "contents": [["role": "user", "parts": parts]],
+            "generationConfig": config
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: req)

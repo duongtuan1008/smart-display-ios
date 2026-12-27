@@ -9,6 +9,7 @@ final class WatchBLE: NSObject, ObservableObject {
     static let ctrlID = CBUUID(string: "7A0B0002-3C4D-4E5F-8A9B-5357415443A1")
     static let dataID = CBUUID(string: "7A0B0003-3C4D-4E5F-8A9B-5357415443A1")
     static let statID = CBUUID(string: "7A0B0004-3C4D-4E5F-8A9B-5357415443A1")
+    static let audioID = CBUUID(string: "7A0B0005-3C4D-4E5F-8A9B-5357415443A1")
 
     @Published private(set) var state: State = .off
     @Published private(set) var found: [CBPeripheral] = []
@@ -19,12 +20,18 @@ final class WatchBLE: NSObject, ObservableObject {
     @Published var pendingQuestion: String?
     /// Đồng hồ xin vị trí mới cho app Bản đồ.
     @Published var locationRequested = false
+    /// Câu hỏi nói vào mic đồng hồ, đã giải mã thành PCM 16 kHz mono, chờ gửi Gemini.
+    @Published var pendingVoice: [Int16]?
+    /// Đồng hồ đang thu âm.
+    @Published private(set) var listening = false
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var ctrl: CBCharacteristic?
     private var dataChar: CBCharacteristic?
     private var stat: CBCharacteristic?
+    private var audio: CBCharacteristic?
+    private var voicePackets: [UInt16: Data] = [:]
 
     private var ackedOffset = 0
     private var generation = 0
@@ -109,6 +116,18 @@ final class WatchBLE: NSObject, ObservableObject {
 
     /// Gửi ảnh JPEG đã thu nhỏ lên màn hình đồng hồ.
     @MainActor func sendImage(_ jpeg: Data, save: Bool) async -> Bool {
+        await sendBlob(jpeg, start: ["t": "img", "size": jpeg.count, "fmt": "jpeg", "w": 320, "h": 240, "save": save], what: "ảnh")
+    }
+
+    /// Gửi tiếng nói (PCM 16 kHz mono) để đồng hồ phát qua loa.
+    @MainActor func sendSpeech(_ pcm: [Int16]) async -> Bool {
+        let adpcm = ADPCM.encode(pcm)
+        guard !adpcm.isEmpty else { return false }
+        return await sendBlob(adpcm, start: ["t": "tts", "size": adpcm.count, "fmt": "adpcm", "rate": 16000], what: "tiếng nói")
+    }
+
+    /// Gửi một khối dữ liệu qua DATA: lệnh bắt đầu, chờ ready, gửi theo ack, rồi end kèm CRC32.
+    @MainActor private func sendBlob(_ jpeg: Data, start: [String: Any], what: String) async -> Bool {
         guard let p = peripheral, let d = dataChar, state == .connected else {
             message = "Chưa nối với đồng hồ."
             return false
@@ -121,14 +140,13 @@ final class WatchBLE: NSObject, ObservableObject {
         let ready: Bool = await withCheckedContinuation { cont in
             readyWaiter = cont
             Task {
-                guard await sendJSON(["t": "img", "size": jpeg.count, "fmt": "jpeg", "w": 320, "h": 240, "save": save])
-                else { resumeReady(false); return }
+                guard await sendJSON(start) else { resumeReady(false); return }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if gen == generation { resumeReady(false) }
             }
         }
         guard ready else {
-            if message == nil { message = "Đồng hồ chưa sẵn sàng. Mở app Bluetooth trên đồng hồ rồi thử lại." }
+            if message == nil { message = "Đồng hồ chưa sẵn sàng nhận \(what). Thử lại sau giây lát." }
             return false
         }
         let chunk = max(20, p.maximumWriteValueLength(for: .withoutResponse) - 4)
@@ -173,7 +191,7 @@ final class WatchBLE: NSObject, ObservableObject {
                 if gen == generation { resumeDone(false, "Đồng hồ không trả lời.") }
             }
         }
-        if !ok { message = "Gửi ảnh lỗi: \(msg)" }
+        if !ok { message = "Gửi \(what) lỗi: \(msg)" }
         return ok
     }
 
@@ -202,12 +220,25 @@ final class WatchBLE: NSObject, ObservableObject {
             if let q = obj["q"] as? String, !q.isEmpty { pendingQuestion = q }
         case "need_loc":
             locationRequested = true
+        case "voice":
+            voicePackets = [:]
+            listening = true
+        case "voice_cancel":
+            voicePackets = [:]
+            listening = false
+        case "voice_end":
+            listening = false
+            let pcm = ADPCM.decodePackets(voicePackets)
+            voicePackets = [:]
+            // Bỏ qua lần bấm nhầm (dưới khoảng 0,4 giây).
+            if pcm.count > 6400 { pendingVoice = pcm }
         default: break
         }
     }
 
     private func reset() {
-        ctrl = nil; dataChar = nil; stat = nil
+        ctrl = nil; dataChar = nil; stat = nil; audio = nil
+        voicePackets = [:]; listening = false
         resumeReady(false); resumeAck(); resumeDone(false, "Mất kết nối.")
         if let w = writeWaiter { writeWaiter = nil; w.resume(returning: CBError(.peripheralDisconnected)) }
         if let w = canSendWaiter { canSendWaiter = nil; w.resume() }
@@ -262,7 +293,7 @@ extension WatchBLE: CBPeripheralDelegate {
             central.cancelPeripheralConnection(peripheral)
             return
         }
-        peripheral.discoverCharacteristics([Self.ctrlID, Self.dataID, Self.statID], for: s)
+        peripheral.discoverCharacteristics([Self.ctrlID, Self.dataID, Self.statID, Self.audioID], for: s)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -271,6 +302,8 @@ extension WatchBLE: CBPeripheralDelegate {
             case Self.ctrlID: ctrl = c
             case Self.dataID: dataChar = c
             case Self.statID: stat = c; peripheral.setNotifyValue(true, for: c)
+            // Firmware cũ chưa có AUDIO: vẫn nối được, chỉ thiếu hỏi bằng giọng nói.
+            case Self.audioID: audio = c; peripheral.setNotifyValue(true, for: c)
             default: break
             }
         }
@@ -283,7 +316,14 @@ extension WatchBLE: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        if characteristic.uuid == Self.statID, let v = characteristic.value { handleStatus(v) }
+        guard let v = characteristic.value else { return }
+        if characteristic.uuid == Self.statID {
+            handleStatus(v)
+        } else if characteristic.uuid == Self.audioID, listening, v.count > 6 {
+            // [u16 seq][4 byte trạng thái ADPCM][dữ liệu]
+            let seq = UInt16(v[v.startIndex]) | UInt16(v[v.startIndex + 1]) << 8
+            if voicePackets.count < 4000 { voicePackets[seq] = Data(v.dropFirst(2)) }
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
