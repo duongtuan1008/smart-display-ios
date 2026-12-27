@@ -213,11 +213,11 @@ struct WatchTask: Identifiable, Codable, Equatable {
 
     // MARK: tiện ích
 
-    static func hhmm(_ d: Date) -> String {
+    nonisolated static func hhmm(_ d: Date) -> String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: d)
     }
 
-    static func dayString(_ d: Date) -> String {
+    nonisolated static func dayString(_ d: Date) -> String {
         let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.dateFormat = "yyyy-MM-dd"; return f.string(from: d)
     }
 }
