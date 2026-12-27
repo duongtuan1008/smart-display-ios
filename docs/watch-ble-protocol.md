@@ -16,6 +16,8 @@ Tất cả số nhiều byte đều là little-endian.
 - `{"t":"end","crc":C}`: kết thúc gửi ảnh. C là CRC32 (IEEE, giống zlib) của toàn bộ ảnh, dạng số không dấu.
 - `{"t":"abort"}`: hủy lần gửi đang chạy.
 - `{"t":"loc","lat":10.77,"lon":106.70,"acc":15}`: vị trí GPS cho app Bản đồ.
+- `{"t":"map","open":true,"follow":true}`: mở app Bản đồ ở chế độ định vị trực tiếp, giống máy định vị riêng. Bản đồ lấy từ thẻ nhớ, tâm đặt ở vị trí mới nhất, có mũi tên xoay theo hdg và đường tròn sai số acc. `{"t":"map","follow":false}` tắt chế độ theo vị trí, nhưng giữ màn bản đồ.
+- `{"t":"loc","lat":..,"lon":..,"acc":8,"hdg":45,"spd":32,"alt":12,"live":true}`: vị trí trực tiếp, gửi khoảng mỗi giây (tối đa 1 lần/giây, chậm nhất 2 giây) khi đang định vị. hdg là độ, 0 là hướng Bắc, có thể không có. spd là km/h.
 - `{"t":"note","title":"...","body":"..."}`: hiện thông báo trên đồng hồ.
 - `{"t":"ans","q":"...","text":"..."}`: câu trả lời Gemini để app Gemini trên đồng hồ hiển thị. Nếu text dài quá 480 byte thì chia thành nhiều lệnh. Thêm `"part":i,"last":true|false`, i bắt đầu từ 0.
 

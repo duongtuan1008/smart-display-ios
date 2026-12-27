@@ -55,6 +55,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var message: String?
     /// Gửi kèm ảnh bản đồ có tuyến đường (cho đồng hồ chưa có bản đồ trên thẻ). Chậm hơn.
     @Published var sendImages = false
+    /// Định vị trực tiếp: đồng hồ mở bản đồ và theo vị trí iPhone như một máy định vị riêng.
+    @Published private(set) var following = false
+    @Published private(set) var speedKmh: Double = 0
 
     weak var ble: WatchBLE?
 
@@ -69,6 +72,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var offRouteCount = 0
     private var lastReroute = Date.distantPast
     private var sendingImage = false
+    private var lastLiveSent = Date.distantPast
+    private var lastLiveLoc: CLLocation?
 
     override init() {
         super.init()
@@ -148,7 +153,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
         await computeRoute()
-        if !active { manager.stopUpdatingLocation() }
+        if !active && !following { manager.stopUpdatingLocation() }
     }
 
     // MARK: tuyến đường
@@ -241,11 +246,61 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         if route.isEmpty { await computeRoute() } else { await sendRoute() }
     }
 
+    // MARK: định vị trực tiếp
+
+    /// Bật định vị: đồng hồ tự mở bản đồ, vị trí và hướng đi cập nhật khoảng 1 giây một lần.
+    @MainActor func startFollowing() async {
+        guard ble?.state == .connected else { message = "Nối đồng hồ trước khi định vị."; return }
+        if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
+        if manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted {
+            message = "App cần quyền Vị trí. Vào Cài đặt iPhone > SmartWatch > Vị trí."
+            return
+        }
+        following = true
+        manager.allowsBackgroundLocationUpdates = true
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.showsBackgroundLocationIndicator = true
+        manager.startUpdatingLocation()
+        manager.startUpdatingHeading()
+        lastLiveSent = .distantPast
+        _ = await ble?.sendJSON(["t": "map", "open": true, "follow": true])
+        if let here = manager.location ?? lastLocation { await sendLive(here, force: true) }
+    }
+
+    @MainActor func stopFollowing() async {
+        following = false
+        if !active {
+            manager.stopUpdatingLocation()
+            manager.stopUpdatingHeading()
+            manager.allowsBackgroundLocationUpdates = false
+        }
+        if let ble, ble.state == .connected { _ = await ble.sendJSON(["t": "map", "follow": false]) }
+    }
+
+    /// Gửi vị trí trực tiếp: tối đa 1 lần/giây, hoặc ngay khi đi được hơn 8 m.
+    @MainActor private func sendLive(_ loc: CLLocation, force: Bool) async {
+        guard let ble, ble.state == .connected else { return }
+        let moved = lastLiveLoc.map { loc.distance(from: $0) } ?? .infinity
+        let elapsed = Date().timeIntervalSince(lastLiveSent)
+        guard force || elapsed >= 2 || (elapsed >= 1 && moved >= 8) else { return }
+        lastLiveSent = Date()
+        lastLiveLoc = loc
+        let heading = loc.course >= 0 ? loc.course : (manager.heading?.trueHeading ?? -1)
+        speedKmh = max(0, loc.speed) * 3.6
+        var obj: [String: Any] = ["t": "loc", "lat": loc.coordinate.latitude, "lon": loc.coordinate.longitude,
+                                  "acc": Int(loc.horizontalAccuracy), "spd": Int(speedKmh.rounded()), "live": true]
+        if heading >= 0 { obj["hdg"] = Int(heading.rounded()) }
+        if loc.verticalAccuracy >= 0 { obj["alt"] = Int(loc.altitude.rounded()) }
+        _ = await ble.sendJSON(obj)
+    }
+
     @MainActor func stop() async {
         active = false
-        manager.stopUpdatingLocation()
-        manager.stopUpdatingHeading()
-        manager.allowsBackgroundLocationUpdates = false
+        if !following {
+            manager.stopUpdatingLocation()
+            manager.stopUpdatingHeading()
+            manager.allowsBackgroundLocationUpdates = false
+        }
         if let ble, ble.state == .connected { _ = await ble.sendJSON(["t": "nav_end"]) }
     }
 
@@ -275,6 +330,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 else { return }
         lastLocation = loc
+        if following && !active { Task { @MainActor in await sendLive(loc, force: false) } }
         guard active, !steps.isEmpty else { return }
         updateBanner(from: loc)
         Task { @MainActor in

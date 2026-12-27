@@ -37,6 +37,8 @@ struct WatchView: View {
     @State private var speech = SpeechMaker()
     /// Đọc câu trả lời Gemini qua loa đồng hồ.
     @AppStorage("watch.speakAnswers") private var speakAnswers = true
+    /// Tự bật định vị trực tiếp mỗi khi nối đồng hồ.
+    @AppStorage("watch.autoFollow") private var autoFollow = true
 
     /// Chạy app với tham số -demo để chụp ảnh giao diện khi chưa có đồng hồ.
     private let demo = ProcessInfo.processInfo.arguments.contains("-demo")
@@ -53,6 +55,7 @@ struct WatchView: View {
                         mapCard
                     } else {
                         if !connected { devicesCard }
+                        liveCard
                         actionGrid
                         navCard
                         photoCard
@@ -132,6 +135,7 @@ struct WatchView: View {
                 if st == .connected {
                     Task {
                         await sendInfo()
+                        if autoFollow && !nav.following { await nav.startFollowing() }
                         await taskStore.refresh()
                     }
                 }
@@ -246,6 +250,47 @@ struct WatchView: View {
                     .padding(.vertical, 6)
                 }
             }
+        }
+    }
+
+    /// Định vị trực tiếp: đồng hồ thành máy định vị riêng, bản đồ đọc từ thẻ nhớ.
+    private var liveCard: some View {
+        let on = nav.following || demo
+        return Card(title: "Định vị trên đồng hồ", symbol: "location.north.circle.fill", tint: Tech.cyan) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().stroke(Tech.cyan.opacity(0.25), lineWidth: 1)
+                    Circle().fill(on ? Tech.cyan.opacity(0.18) : Color.clear).padding(8)
+                    Image(systemName: "location.north.fill")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(on ? Tech.cyan : .gray)
+                        .shadow(color: Tech.cyan.opacity(on ? 0.8 : 0), radius: 8)
+                }
+                .frame(width: 58, height: 58)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(on ? "ĐANG ĐỊNH VỊ" : "ĐANG TẮT")
+                        .font(Tech.mono(12, .bold)).foregroundColor(on ? Tech.lime : .secondary)
+                    Text(on ? "Đồng hồ hiện bản đồ và vị trí của bạn, cập nhật mỗi giây."
+                            : "Bật để đồng hồ hiện bản đồ và theo vị trí như máy định vị.")
+                        .font(.footnote).foregroundColor(.white.opacity(0.75))
+                }
+                Spacer(minLength: 0)
+                if on {
+                    VStack(spacing: 0) {
+                        Text("\(Int(nav.speedKmh.rounded()))").font(Tech.mono(22, .bold)).foregroundColor(.white)
+                        Text("KM/H").font(Tech.mono(9, .bold)).foregroundColor(Tech.cyan)
+                    }
+                }
+            }
+            if nav.following {
+                SecondaryButton(title: "Tắt định vị", symbol: "location.slash") { Task { await nav.stopFollowing() } }
+            } else {
+                PrimaryButton(title: "Mở bản đồ định vị trên đồng hồ", symbol: "location.fill") {
+                    Task { await nav.startFollowing() }
+                }
+                .disabled(!connected)
+            }
+            Toggle("Tự bật khi nối đồng hồ", isOn: $autoFollow).font(.footnote)
         }
     }
 
