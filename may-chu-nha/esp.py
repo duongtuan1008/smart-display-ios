@@ -34,6 +34,10 @@ def sign_request(key, eid, stamp, body):
     return _mac(key, "%s|%s|%s" % (eid, stamp, hashlib.sha256(body).hexdigest()))
 
 
+def sign_frame(key, eid, stamp, channel, body):
+    return _mac(key, "f|%s|%s|%s|%s" % (eid, stamp, channel, hashlib.sha256(body).hexdigest()))
+
+
 def sign_reply(key, stamp, body):
     return _mac(key, "r|%s|%s" % (stamp, hashlib.sha256(body).hexdigest()))
 
@@ -45,6 +49,7 @@ def camera_token(key):
 class Live:
     def __init__(self, start):
         self.stamp = start      # dau thoi gian lon nhat da nhan, chong phat lai
+        self.frame = start      # nhu tren, rieng cho duong gui hinh
         self.seen = None
         self.ip = None
         self.channels = {}
@@ -66,21 +71,27 @@ class EspHub:
         with self.cond:
             old = self.live.pop(eid, None)
             if old:             # giu dau thoi gian, bo het phan con lai
-                self.live[eid] = Live(old.stamp)
+                self.live[eid] = Live(max(old.stamp, old.frame))
             self.cond.notify_all()
 
-    def verify(self, eid, stamp, sign, body):
+    def verify(self, eid, stamp, sign, body, channel=None):
+        """`channel`: khi mach gui hinh cua kenh do, thay vi bao trang thai."""
         row = self.app.one("SELECT key FROM esps WHERE id=?", eid) if ID.fullmatch(eid) else None
         if not row or not re.fullmatch(r"[0-9]{13}", stamp):
             return None
         key = key_bytes(row["key"])
-        if not hmac.compare_digest(sign_request(key, eid, stamp, body).encode(), sign.encode()):
+        good = sign_request(key, eid, stamp, body) if channel is None else sign_frame(key, eid, stamp, channel, body)
+        if not hmac.compare_digest(good.encode(), sign.encode()):
             return None
         with self.cond:
             live = self._get(eid)
-            if int(stamp) <= live.stamp or abs(int(stamp) - now_ms()) > SKEW_MS:
+            last = live.stamp if channel is None else live.frame
+            if int(stamp) <= last or abs(int(stamp) - now_ms()) > SKEW_MS:
                 return None
-            live.stamp = int(stamp)
+            if channel is None:
+                live.stamp = int(stamp)
+            else:
+                live.frame = int(stamp)
         return key
 
     def _clean(self, body):
@@ -104,6 +115,7 @@ class EspHub:
             if not (c["kind"] == "switch" and type(level) is int and 0 <= level <= 100):
                 level = None
             out[cid] = {"kind": c["kind"], "state": state[:40], "name": name.strip()[:40], "port": port, "path": path,
+                        "push": c["kind"] == "camera" and c.get("push") is True,
                         "look": look if isinstance(look, str) and TYPE.fullmatch(look) else "", "level": level,
                         "steps": steps if level is not None and type(steps) is int and 2 <= steps <= 5 else None}
         return out
@@ -158,6 +170,20 @@ class EspHub:
             live = self.live.get(eid)
             return eid.startswith("sw-") or bool(live and live.seen is not None and channel not in live.channels)
 
+    def push_frame(self, eid, channel, jpeg):
+        """None neu mach chua bao kenh nay la camera tu gui hinh."""
+        with self.cond:
+            live = self.live.get(eid)
+            c = live and live.channels.get(channel)
+            if not c or not c["push"]:
+                return None
+            live.seen = time.monotonic()
+        more = self.app.hub.get("push:%s/%s" % (eid, channel)).push(jpeg, HOLD)
+        with self.cond:
+            if self.live.get(eid) is live:
+                live.seen = time.monotonic()
+        return more
+
     def ip(self, eid):
         with self.cond:
             live = self.live.get(eid)
@@ -192,4 +218,6 @@ class EspHub:
             c = live and live.channels.get(channel)
             if not row or not c or c["kind"] != "camera":
                 return None
+            if c["push"]:
+                return "push:%s/%s" % (eid, channel)
             return "http://%s:%d%s?t=%s" % (live.ip, c["port"], c["path"], camera_token(key_bytes(row["key"])))

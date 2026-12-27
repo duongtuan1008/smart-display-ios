@@ -30,6 +30,7 @@ import sql_nha
 HERE = os.path.dirname(os.path.abspath(__file__))
 SESSION_DAYS = 30
 MAX_BODY = 16 * 1024
+MAX_JPEG = 256 * 1024
 FAIL_LIMIT = 5            # so lan nhap sai truoc khi khoa
 FAIL_WINDOW = 15 * 60     # khoa trong 15 phut
 HELLO = "Máy chủ nhà đang chạy. Mở tab Nhà trong app SmartWatch và nhập địa chỉ này.\n"
@@ -739,6 +740,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, HELLO.encode(), "text/plain; charset=utf-8")
             if method == "POST" and url.path == "/esp/sync":
                 return self.esp_sync()
+            if method == "POST" and url.path == "/esp/frame":
+                return self.esp_frame()
             body = self.read_body() if method == "POST" else {}
             user = self.app.user_for(self.token())
             frame = re.fullmatch(r"/api/cameras/(\d{1,9})/frame", url.path)
@@ -769,12 +772,27 @@ class Handler(BaseHTTPRequestHandler):
         out = json.dumps(self.app.esp.sync(eid, body, self.client_ip()), ensure_ascii=False).encode()
         self.send(200, out, headers=[("X-Nha-Sign", esp.sign_reply(key, stamp, out))])
 
-    def read_bytes(self):
+    def esp_frame(self):
+        """Mach o mang khac tu gui hinh camera len. Than rong: mach cho den khi co nguoi xem."""
+        data = self.read_bytes(MAX_JPEG)
+        eid, stamp, channel = (self.headers.get(k, "") for k in ("X-Nha-Id", "X-Nha-Time", "X-Nha-Ch"))
+        key = self.app.esp.verify(eid, stamp, self.headers.get("X-Nha-Sign", ""), data, channel)
+        if not key:
+            raise ApiError(401, "Khóa của mạch không đúng.", time=esp.now_ms())
+        if data and data[:2] != b"\xff\xd8":
+            raise ApiError(400, "Hình phải là JPEG.")
+        more = self.app.esp.push_frame(eid, channel, data)
+        if more is None:
+            raise ApiError(409, "Hãy báo kênh camera qua /esp/sync trước.")
+        out = json.dumps({"more": more}).encode()
+        self.send(200, out, headers=[("X-Nha-Sign", esp.sign_reply(key, stamp, out))])
+
+    def read_bytes(self, limit=MAX_BODY):
         try:
             size = int(self.headers.get("Content-Length", ""))
         except ValueError:
             size = -1
-        if not 0 <= size <= MAX_BODY:
+        if not 0 <= size <= limit:
             self.close_connection = True
             raise ApiError(413, "Dữ liệu gửi lên không hợp lệ.")
         return self.rfile.read(size)

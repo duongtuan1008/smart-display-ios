@@ -168,12 +168,14 @@ final class NhaBle: NSObject, ObservableObject {
                 step = .sending("Mạch đang nối WiFi…")
                 // App có thể đang vào qua địa chỉ https từ xa; mạch thì luôn dùng địa chỉ trong nhà.
                 var server = api.base.absoluteString
+                var remote = ""
                 if api.base.scheme == "https" {
                     let s: NhaStore.Status = try await api.get("status")
                     guard let lan = s.lan else { step = .details; error = "Máy chủ chưa cho biết địa chỉ trong nhà. Cập nhật máy chủ rồi thử lại."; return }
-                    server = lan
+                    // Mạch mang ra mạng khác thì gọi về nhà bằng địa chỉ này.
+                    (server, remote) = (lan, server)
                 }
-                let j: Joined = try await command(["c": "wifi", "ssid": ssid, "pass": pass, "server": server], seconds: 40, late: "Mạch không trả lời khi đang nối WiFi. Kiểm tra nguồn 5V của mạch có đủ khỏe, để mạch gần bộ phát WiFi rồi thử lại.")
+                let j: Joined = try await command(["c": "wifi", "ssid": ssid, "pass": pass, "server": server, "remote": remote], seconds: 40, late: "Mạch không trả lời khi đang nối WiFi. Kiểm tra nguồn 5V của mạch có đủ khỏe, để mạch gần bộ phát WiFi rồi thử lại.")
                 guard j.wifi else { step = .details; error = "Mạch không vào được WiFi. Kiểm tra mật khẩu, và chọn WiFi 2.4 GHz."; return }
                 guard j.server else { step = .details; error = "Mạch vào được WiFi nhưng không thấy máy chủ \(server)."; return }
             }

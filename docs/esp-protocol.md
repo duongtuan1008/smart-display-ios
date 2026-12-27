@@ -70,4 +70,16 @@ Trả lời 200, kèm header `X-Nha-Sign` = hex HMAC-SHA256(key, `r|<X-Nha-Time 
 - Làm xong lệnh thì gọi lại ngay với `state` mới. Máy chủ chờ tối đa 6 giây rồi báo app là mạch không phản hồi, và lệnh bị hủy chứ không chạy muộn.
 - `cam`: luồng MJPEG chỉ phục vụ yêu cầu có `?t=<cam>`.
 
+## `POST /esp/frame`: camera ở mạng khác
+Mạch ở cùng mạng với máy chủ thì phục vụ MJPEG như trên. Ở mạng khác, máy chủ không gọi tới mạch được, nên mạch tự gửi hình lên.
+
+1. Lệnh ghép `wifi` có thêm `"remote":"https://….ts.net"` nếu app đang dùng địa chỉ ngoài. Mạch lưu cả hai. Khi nối WiFi, thử `GET /` ở `server` trước (chờ 3 giây), không được thì dùng `remote`. Trong bước ghép, một trong hai tới được là `"server":true`.
+2. Với `https://` phải kiểm tra chứng chỉ (bộ CA có sẵn của ESP-IDF, `esp_crt_bundle`). Không tắt kiểm tra.
+3. Gọi `/esp/sync` như thường, kênh camera là `{"id":"cam","kind":"camera","name":"…","state":"","push":true}`, không cần `port` và `path`.
+4. `POST /esp/frame`, thân là một ảnh JPEG tối đa 256 KB. Header `X-Nha-Id`, `X-Nha-Time` (tăng dần, đếm riêng với `/esp/sync`), `X-Nha-Ch: cam`, `X-Nha-Sign` = hex HMAC-SHA256(key, `f|id|time|ch|sha256hex(body)`).
+5. Trả lời `{"more":true}`: gửi ngay khung tiếp theo. `{"more":false}`: không ai xem, đừng gửi hình; gọi lại với thân rỗng, máy chủ giữ yêu cầu tới 20 giây và trả `more:true` ngay khi có người xem. Trả lời có chữ ký như `/esp/sync`.
+6. Trả lời 409: máy chủ vừa khởi động lại, gọi `/esp/sync` rồi gửi tiếp.
+
+Dùng một kết nối TLS giữ suốt (keep-alive) cho cả `/esp/sync` và `/esp/frame`. Mỗi lần gọi `/esp/frame` cũng tính là mạch còn sống, nên chỉ cần gọi `/esp/sync` lúc bắt đầu, sau 409 và khi tắt phát (`"ch":[]`).
+
 Trả lời 401 có `{"time":<mili giây của máy chủ>}`: chỉnh giờ theo đó rồi thử lại sau vài giây. Mạch chưa được thêm vào app cũng nhận 401.

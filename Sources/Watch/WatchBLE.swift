@@ -53,6 +53,7 @@ final class WatchBLE: NSObject, ObservableObject {
 
     private static let lastKey = "watch.lastPeripheral"
     private var userDisconnected = false
+    private var paused = false
 
     override init() {
         super.init()
@@ -93,6 +94,23 @@ final class WatchBLE: NSObject, ObservableObject {
     func disconnect() {
         userDisconnected = true
         if let p = peripheral { central.cancelPeripheralConnection(p) }
+    }
+
+    /// Nhả đồng hồ ra trong lúc ghép ở màn hình Thêm thiết bị. Hai kết nối cùng lúc từ một iPhone chỉ là
+    /// một đường Bluetooth thật, nên không nhả thì đồng hồ không biết có phiên ghép mới bắt đầu.
+    func pauseForPairing() {
+        paused = true
+        guard central.state == .poweredOn else { return }
+        central.stopScan()
+        if let p = peripheral { central.cancelPeripheralConnection(p) }
+    }
+
+    func resumeAfterPairing() {
+        paused = false
+        guard central.state == .poweredOn, state != .connected, !userDisconnected else { return }
+        let last = UserDefaults.standard.string(forKey: Self.lastKey).flatMap(UUID.init(uuidString:))
+        if let p = central.retrieveConnectedPeripherals(withServices: [Self.service]).first
+            ?? last.flatMap({ central.retrievePeripherals(withIdentifiers: [$0]).first }) { connect(p) }
     }
 
     // MARK: lệnh
@@ -340,7 +358,7 @@ extension WatchBLE: CBCentralManagerDelegate {
         self.peripheral = nil
         state = central.state == .poweredOn ? .idle : .off
         // Tự nối lại: iOS giữ lệnh connect chờ đến khi đồng hồ quay lại trong tầm.
-        if central.state == .poweredOn, !userDisconnected {
+        if central.state == .poweredOn, !userDisconnected, !paused {
             self.peripheral = peripheral
             peripheral.delegate = self
             state = .connecting

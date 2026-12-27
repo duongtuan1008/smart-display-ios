@@ -345,6 +345,37 @@ class Test(unittest.TestCase):
         self.assertEqual(vy.call(den + "/set", {"on": False})[0], 200)
         board.on = False
 
+    def test_camera_pushed_from_other_network(self):
+        cam = FakeEsp(self.port, "sw-0123456789ab", [{"id": "cam", "kind": "camera", "name": "Camera", "state": "", "push": True}])
+        self.owner.call("/api/esps", {"id": cam.eid, "key": cam.text, "name": "Đồng hồ", "room": ""})
+        link = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)   # mot ket noi giu suot
+        stamp = [esp.now_ms()]
+
+        def frame(body, key=None, channel="cam"):
+            stamp[0] += 1
+            link.request("POST", "/esp/frame", body, {"X-Nha-Id": cam.eid, "X-Nha-Time": str(stamp[0]), "X-Nha-Ch": channel,
+                                                      "X-Nha-Sign": esp.sign_frame(key or cam.key, cam.eid, stamp[0], channel, body)})
+            r = link.getresponse()
+            return r.status, json.loads(r.read())
+        self.assertEqual(frame(b"")[0], 409)
+        self.assertEqual(cam.post(cam.body())[0], 200)
+        self.assertEqual(frame(b"\xff\xd8x", key=b"k" * 32)[0], 401)
+        self.assertEqual(frame(b"GIF89a")[0], 400)
+        self.assertEqual(frame(b"\xff\xd8mot"), (200, {"more": False}))      # chua ai xem thi dung gui
+        did = next(d["id"] for d in self.owner.call("/api/devices")[1]["devices"] if d["esp"])
+        time.sleep(3.1)                                                      # khung cu khong con duoc dua ra
+        got = []
+        view = threading.Thread(target=lambda: got.append(self.owner.call("/api/cameras/%d/frame" % did)))
+        threading.Timer(0.5, view.start).start()
+        start = time.monotonic()
+        self.assertEqual(frame(b""), (200, {"more": True}))                  # mach duoc danh thuc khi co nguoi xem
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(frame(b"\xff\xd8hai"), (200, {"more": True}))
+        view.join()
+        self.assertEqual(got, [(200, b"\xff\xd8hai")])
+        self.assertEqual(self.client().call("/api/cameras/%d/frame" % did)[0], 401)
+        link.close()
+
     def test_watch_camera_off_is_not_lost(self):
         watch = FakeEsp(self.port, "sw-0123456789ab", [{"id": "cam", "kind": "camera", "name": "Camera đồng hồ", "state": ""}])
         self.owner.call("/api/esps", {"id": watch.eid, "key": watch.text, "name": "Đồng hồ", "room": ""})

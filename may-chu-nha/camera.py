@@ -85,6 +85,40 @@ class Camera:
             conn.close()
 
 
+class PushCamera:
+    """Camera o mang khac: mach tu gui tung khung hinh len, vi may chu khong goi toi mach duoc."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.seq, self.jpeg, self.at, self.wanted = 0, None, 0, -IDLE
+
+    def wait_frame(self, after, timeout):
+        end = time.monotonic() + timeout
+        with self.cond:
+            self.wanted = time.monotonic()
+            self.cond.notify_all()          # danh thuc mach dang cho nguoi xem
+            while True:
+                now = time.monotonic()
+                if self.jpeg is not None and (self.seq > after or self.seq < after - 8) and now - self.at < 3:
+                    return self.seq, self.jpeg
+                if now >= end:
+                    return 0, None
+                self.cond.wait(end - now)
+
+    def viewed(self):
+        return time.monotonic() - self.wanted < IDLE
+
+    def push(self, jpeg, hold):
+        """Nhan mot khung hinh, hoac than rong nghia la mach cho nguoi xem. Tra ve True neu can gui tiep."""
+        with self.cond:
+            if jpeg:
+                self.seq, self.jpeg, self.at = self.seq + 1, jpeg, time.monotonic()
+                self.cond.notify_all()
+            else:
+                self.cond.wait_for(self.viewed, hold)
+            return self.viewed()
+
+
 class Hub:
     def __init__(self):
         self.lock = threading.Lock()
@@ -92,4 +126,6 @@ class Hub:
 
     def get(self, url):
         with self.lock:
-            return self.cameras.setdefault(url, Camera(url))
+            if url not in self.cameras:
+                self.cameras[url] = PushCamera() if url.startswith("push:") else Camera(url)
+            return self.cameras[url]

@@ -41,7 +41,11 @@ struct NhaAddView: View {
         }
         .navigationViewStyle(.stack)
         .nhaScheme()
-        .onDisappear { ble.stop() }
+        .onAppear { WatchBLE.shared.pauseForPairing() }
+        .onDisappear {
+            ble.stop()
+            WatchBLE.shared.resumeAfterPairing()
+        }
     }
 
     private func finish(_ id: String) {
