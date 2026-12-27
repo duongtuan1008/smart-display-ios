@@ -96,7 +96,7 @@ enum Gemini {
         let name = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? defaultModel
         var req = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(name):generateContent")!)
         req.httpMethod = "POST"
-        req.timeoutInterval = 60
+        req.timeoutInterval = json ? 40 : 25
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         // Model mới có "suy nghĩ" tính vào maxOutputTokens, nên để rộng; độ dài câu trả lời do lời dặn quyết định.
@@ -108,7 +108,16 @@ enum Gemini {
             "generationConfig": config
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: req)
+        // Mỗi câu hỏi dùng một phiên mới: phiên dùng chung có thể giữ kết nối cũ (hoặc chuyển sang HTTP/3) đã bị mạng chặn,
+        // khi đó câu đầu chạy còn các câu sau chờ đến hết giờ.
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch let e as URLError where [.timedOut, .networkConnectionLost].contains(e.code) {
+            throw Busy(text: "Gemini trả lời quá lâu. Kiểm tra mạng rồi hỏi lại.")
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard status == 200 else {

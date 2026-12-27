@@ -80,7 +80,7 @@ jobs:
         timeout-minutes: 12
         run: |
           (cd may-chu-nha && python3 server.py --chi-may-nay > ../nha.log 2>&1 &)
-          sleep 4
+          for i in $(seq 60); do curl -sf localhost:8080/ >/dev/null && break; sleep 2; done
           CODE=$(grep -oE '[0-9]{8}$' nha.log | head -1)
           PASS=$(openssl rand -hex 12)
           TOKEN=$(curl -sf localhost:8080/api/setup -d "{\"code\":\"$CODE\",\"name\":\"chunha\",\"password\":\"$PASS\"}" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
