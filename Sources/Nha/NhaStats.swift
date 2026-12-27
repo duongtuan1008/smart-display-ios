@@ -117,49 +117,86 @@ private struct NhaChart: View {
     var points: [[Double]]
     var days: Int
 
+    /// Khung thời gian và khoảng giá trị của biểu đồ.
+    private struct Frame {
+        var start: Double
+        var end: Double
+        var step: Double
+        var low: Double
+        var high: Double
+
+        init(_ points: [[Double]], _ days: Int) {
+            end = Date().timeIntervalSince1970
+            start = end - Double(days) * 86400
+            step = days == 1 ? 1800 : days == 7 ? 10800 : 43200
+            low = points.map { $0[1] }.min() ?? 0
+            high = points.map { $0[1] }.max() ?? 1
+        }
+
+        func spot(_ p: [Double], _ size: CGSize) -> Spot {
+            let pad: Double = max((high - low) * 0.15, 0.5)
+            let across: Double = (p[0] + step / 2 - start) / (end - start)
+            let up: Double = (p[1] - low + pad) / (high - low + 2 * pad)
+            let x: Double = min(max(across, 0), 1)
+            return Spot(t: p[0], at: CGPoint(x: size.width * CGFloat(x), y: size.height * CGFloat(1 - up)))
+        }
+    }
+
+    private struct Spot {
+        var t: Double
+        var at: CGPoint
+    }
+
     var body: some View {
-        let end = Date().timeIntervalSince1970, start = end - Double(days) * 86400
-        let values = points.map { $0[1] }
-        let low = values.min() ?? 0, high = values.max() ?? 1
-        let pad = max((high - low) * 0.15, 0.5)
-        let step = [1: 1800.0, 7: 10800.0][days] ?? 43200.0
+        let frame = Frame(points, days)
         VStack(spacing: 6) {
-            GeometryReader { geo in
-                let spots = points.map { p in
-                    (t: p[0], at: CGPoint(x: geo.size.width * CGFloat(min(max((p[0] + step / 2 - start) / (end - start), 0), 1)),
-                                          y: geo.size.height * CGFloat(1 - (p[1] - low + pad) / (high - low + 2 * pad))))
-                }
-                ZStack {
-                    Path { g in
-                        for i in 0...4 {
-                            let y = geo.size.height * CGFloat(i) / 4
-                            g.move(to: CGPoint(x: 0, y: y)); g.addLine(to: CGPoint(x: geo.size.width, y: y))
-                        }
-                    }
-                    .stroke(Nha.dim.opacity(0.2), lineWidth: 1)
-                    ForEach(Array(runs(spots, step).enumerated()), id: \.offset) { _, run in
-                        Path { g in
-                            g.move(to: CGPoint(x: run[0].x, y: geo.size.height))
-                            run.forEach { g.addLine(to: $0) }
-                            g.addLine(to: CGPoint(x: run[run.count - 1].x, y: geo.size.height))
-                        }
-                        .fill(LinearGradient(colors: [Nha.blue.opacity(0.28), Nha.blue.opacity(0.03)], startPoint: .top, endPoint: .bottom))
-                        Path { g in g.addLines(run) }.stroke(Nha.blue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    }
-                    if let last = spots.last { Circle().fill(Nha.blue).frame(width: 9, height: 9).position(last.at) }
-                }
-            }
-            .frame(height: 120)
+            GeometryReader { geo in plot(frame, geo.size) }.frame(height: 120)
             HStack {
-                ForEach(labels(start, end), id: \.self) { Text($0).font(.caption2).foregroundColor(Nha.dim).frame(maxWidth: .infinity) }
+                ForEach(labels(frame.start, frame.end), id: \.self) { t in
+                    Text(t).font(.caption2).foregroundColor(Nha.dim).frame(maxWidth: .infinity)
+                }
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Biểu đồ từ \(nhaNumber(low)) đến \(nhaNumber(high))")
+        .accessibilityLabel("Biểu đồ từ \(nhaNumber(frame.low)) đến \(nhaNumber(frame.high))")
+    }
+
+    private func plot(_ frame: Frame, _ size: CGSize) -> some View {
+        let spots: [Spot] = points.map { frame.spot($0, size) }
+        let parts: [[CGPoint]] = runs(spots, frame.step)
+        return ZStack {
+            grid(size).stroke(Nha.dim.opacity(0.2), lineWidth: 1)
+            ForEach(parts.indices, id: \.self) { i in
+                area(parts[i], size.height)
+                    .fill(LinearGradient(colors: [Nha.blue.opacity(0.28), Nha.blue.opacity(0.03)], startPoint: .top, endPoint: .bottom))
+                Path { g in g.addLines(parts[i]) }
+                    .stroke(Nha.blue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+            }
+            if let last = spots.last { Circle().fill(Nha.blue).frame(width: 9, height: 9).position(last.at) }
+        }
+    }
+
+    private func grid(_ size: CGSize) -> Path {
+        var g = Path()
+        for i in 0...4 {
+            let y: CGFloat = size.height * CGFloat(i) / 4
+            g.move(to: CGPoint(x: 0, y: y))
+            g.addLine(to: CGPoint(x: size.width, y: y))
+        }
+        return g
+    }
+
+    private func area(_ run: [CGPoint], _ bottom: CGFloat) -> Path {
+        var g = Path()
+        guard let a = run.first, let b = run.last else { return g }
+        g.move(to: CGPoint(x: a.x, y: bottom))
+        for p in run { g.addLine(to: p) }
+        g.addLine(to: CGPoint(x: b.x, y: bottom))
+        return g
     }
 
     /// Tách đường ở chỗ mạch mất kết nối lâu, để không vẽ số đo không có thật.
-    private func runs(_ spots: [(t: Double, at: CGPoint)], _ step: Double) -> [[CGPoint]] {
+    private func runs(_ spots: [Spot], _ step: Double) -> [[CGPoint]] {
         var out: [[CGPoint]] = []
         var before = -Double.infinity
         for s in spots {

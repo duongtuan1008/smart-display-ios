@@ -263,6 +263,13 @@ struct NhaHomeView: View {
 struct NhaStatusCard: View {
     @ObservedObject var store: NhaStore
 
+    private func problems(_ lost: Int, _ high: [NhaDevice]) -> String {
+        var out: [String] = []
+        if !high.isEmpty { out.append(high.map(\.name).joined(separator: ", ") + " vượt ngưỡng") }
+        if lost > 0 { out.append("\(lost) thiết bị mất kết nối") }
+        return out.joined(separator: " · ")
+    }
+
     var body: some View {
         let lost = store.devices.filter(\.lost).count
         let high = store.devices.filter(\.outOfRange)
@@ -272,9 +279,7 @@ struct NhaStatusCard: View {
                 .font(.system(size: 38)).foregroundColor(good ? Nha.green : Nha.orange).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(good ? "Hệ thống hoạt động tốt" : "Cần chú ý").font(.headline).foregroundColor(Nha.text)
-                Text(good ? "Tất cả thiết bị đều bình thường" : [high.isEmpty ? "" : high.map(\.name).joined(separator: ", ") + " vượt ngưỡng",
-                                                                  lost == 0 ? "" : "\(lost) thiết bị mất kết nối"]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(good ? "Tất cả thiết bị đều bình thường" : problems(lost, high))
                     .font(.subheadline).foregroundColor(Nha.dim)
             }
         }
