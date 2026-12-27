@@ -37,6 +37,8 @@ Lệnh JSON, mạch trả lời kèm lại `c`:
 2. `{"c":"wifi","ssid","pass","server":"http://192.168.1.20:8080"}` → `{"c":"wifi","wifi":true,"server":true}` sau khi thử nối thật (tối đa 40 giây)
 3. App thêm mạch vào máy chủ, rồi gửi `{"c":"save"}` → `{"c":"save","ok":true}`. Mạch lưu và khởi động lại.
 
+Đồng hồ (`sw`) chỉ dùng Bluetooth: app bỏ qua lệnh `wifi` và gửi thẳng `save`; `nets` có thể không có. Mạch có màn hình được phép hỏi người dùng đồng ý trước khi gửi tin 2; app chờ tin 2 tối đa 60 giây.
+
 ## `POST /esp/sync`
 Mạch luôn là bên gọi, nên không cần mở cổng nào trên router.
 

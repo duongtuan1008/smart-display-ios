@@ -14,7 +14,14 @@ final class NhaBle: NSObject, ObservableObject {
             return p.count == 3 ? NhaEsp.typeName(p[1] + "-") + " " + p[2] : name
         }
     }
-    struct Info: Decodable { var id: String; var key: String; var name: String; var nets: [String] }
+    struct Info: Decodable {
+        var id: String
+        var key: String
+        var name: String
+        var nets: [String]?
+        /// Đồng hồ chỉ dùng Bluetooth nên không nhận WiFi.
+        var needsWifi: Bool { !id.hasPrefix("sw-") }
+    }
     private struct Joined: Decodable { var wifi: Bool; var server: Bool }
     private struct Saved: Decodable { var ok: Bool }
 
@@ -119,7 +126,7 @@ final class NhaBle: NSObject, ObservableObject {
 
     private func hello() async {
         do {
-            let pub = try await ask(.phonePub, session.publicKey, expect: .espPub)
+            let pub = try await ask(.phonePub, session.publicKey, expect: .espPub, seconds: 60)
             try session.agree(pub)
             step = .pin
         } catch { fail(error) }
@@ -150,10 +157,12 @@ final class NhaBle: NSObject, ObservableObject {
         guard let i = info, let api = store.api else { return }
         error = nil
         do {
-            step = .sending("Mạch đang nối WiFi…")
-            let j: Joined = try await command(["c": "wifi", "ssid": ssid, "pass": pass, "server": api.base.absoluteString], seconds: 40)
-            guard j.wifi else { step = .details; error = "Mạch không vào được WiFi. Kiểm tra mật khẩu, và chọn WiFi 2.4 GHz."; return }
-            guard j.server else { step = .details; error = "Mạch vào được WiFi nhưng không thấy máy chủ \(store.addressText)."; return }
+            if i.needsWifi {
+                step = .sending("Mạch đang nối WiFi…")
+                let j: Joined = try await command(["c": "wifi", "ssid": ssid, "pass": pass, "server": api.base.absoluteString], seconds: 40)
+                guard j.wifi else { step = .details; error = "Mạch không vào được WiFi. Kiểm tra mật khẩu, và chọn WiFi 2.4 GHz."; return }
+                guard j.server else { step = .details; error = "Mạch vào được WiFi nhưng không thấy máy chủ \(store.addressText)."; return }
+            }
             step = .sending("Đang thêm vào nhà…")
             _ = try await api.raw("esps", ["id": i.id, "key": i.key, "name": name, "room": room])
             let s: Saved = try await command(["c": "save"], seconds: 10)
@@ -272,7 +281,7 @@ struct NhaBleView: View {
         .onDisappear { ble.stop() }
         .onChange(of: ble.step) { s in
             if s == .pin { pin = [1, 1, 1] }
-            if s == .details, let i = ble.info, name.isEmpty { name = i.name; ssid = i.nets.first ?? "" }
+            if s == .details, let i = ble.info, name.isEmpty { name = i.name; ssid = i.nets?.first ?? "" }
         }
     }
 
@@ -298,7 +307,7 @@ struct NhaBleView: View {
                 Text("Cắm nguồn cho mạch. Mạch mới chớp đèn nhẹ mỗi 2 giây và chờ ghép trong 10 phút. Mạch đã dùng rồi: rút, cắm nguồn 5 lần liên tiếp để cài lại.")
             }
             Section { Button("Mạch có mã QR hoặc link ghép") { link = true } }
-        case .connecting: wait("Đang nối với mạch…")
+        case .connecting: wait("Đang nối với mạch. Nếu mạch có màn hình, hãy bấm đồng ý trên đó…")
         case .checking: wait("Đang xác nhận mạch…")
         case .pin:
             Section {
@@ -318,7 +327,8 @@ struct NhaBleView: View {
                 TextField("Tên, ví dụ Đèn sân", text: $name)
                 TextField("Phòng", text: $room)
             }
-            Section {
+            if ble.info?.needsWifi != false {
+              Section {
                 Picker("WiFi", selection: $ssid) {
                     ForEach(ble.info?.nets ?? [], id: \.self) { Text($0).tag($0) }
                     Text("Mạng khác…").tag("")
@@ -326,6 +336,7 @@ struct NhaBleView: View {
                 if ssid.isEmpty { TextField("Tên WiFi", text: $other).textInputAutocapitalization(.never).disableAutocorrection(true) }
                 SecureField("Mật khẩu WiFi", text: $pass)
             } header: { Text("WiFi nhà") } footer: { Text("Mật khẩu được mã hóa, gửi thẳng sang mạch. App không lưu lại.") }
+            }
             Section {
                 Button("Thêm vào nhà") {
                     Task {
@@ -333,13 +344,13 @@ struct NhaBleView: View {
                         if ble.step == .done { pass = ""; await done() }
                     }
                 }
-                .disabled(name.isEmpty || (ssid.isEmpty && other.isEmpty))
+                .disabled(name.isEmpty || (ble.info?.needsWifi != false && ssid.isEmpty && other.isEmpty))
             }
         case .sending(let text): wait(text)
         case .done:
             Section {
                 Label("Đã thêm \(name)", systemImage: "checkmark.circle.fill").font(.headline).foregroundColor(Tech.lime)
-                Text("Mạch đang khởi động lại, khoảng 10 giây nữa sẽ hiện trong tab Nhà.")
+                Text(ble.info?.needsWifi == false ? "Đồng hồ đã có trong danh sách mạch ESP." : "Mạch đang khởi động lại, khoảng 10 giây nữa sẽ hiện trong tab Nhà.")
             }
         }
     }

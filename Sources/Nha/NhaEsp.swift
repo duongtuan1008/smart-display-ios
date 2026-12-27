@@ -67,6 +67,7 @@ struct NhaEspListView: View {
 
     private func status(_ e: NhaEsp) -> String {
         if e.online { return "đang nối" }
+        if e.id.hasPrefix("sw-") && e.seen == nil { return "dùng qua Bluetooth" }
         if let s = e.seen { return "mất kết nối từ " + nhaTime(s) }
         return "chưa nối lần nào"
     }
