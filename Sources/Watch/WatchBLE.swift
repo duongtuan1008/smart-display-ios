@@ -14,6 +14,11 @@ final class WatchBLE: NSObject, ObservableObject {
     @Published private(set) var state: State = .off
     @Published private(set) var found: [CBPeripheral] = []
     @Published private(set) var watchName = ""
+    /// Thông tin nhận diện đồng hồ (lệnh dev_info): mã cố định sw-..., tên đặt được, phiên bản firmware.
+    struct DeviceInfo: Equatable { var id: String; var name: String; var type: String; var fw: String }
+    @Published private(set) var device: DeviceInfo?
+    /// Lỗi lệnh set_name / set_server gần nhất ("name" hoặc "url").
+    @Published private(set) var deviceError: String?
     @Published private(set) var progress: Double?
     @Published var message: String?
     /// Câu hỏi người dùng gõ trên đồng hồ, chờ điện thoại hỏi Gemini.
@@ -103,6 +108,27 @@ final class WatchBLE: NSObject, ObservableObject {
         }
         if let error { message = "Đồng hồ không nhận lệnh: \(error.localizedDescription)"; return false }
         return true
+    }
+
+    /// Hỏi mã, tên, phiên bản của đồng hồ. Firmware cũ không trả lời thì device vẫn là nil.
+    @MainActor func requestDeviceInfo() async {
+        _ = await sendJSON(["t": "dev_info"])
+    }
+
+    /// Đặt tên đồng hồ (tối đa 24 byte UTF-8, đồng hồ tự cắt). Tên mới cũng là tên Bluetooth.
+    @MainActor func setDeviceName(_ name: String) async -> Bool {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return false }
+        deviceError = nil
+        return await sendJSON(["t": "set_name", "name": String(n.utf8Prefix(24))])
+    }
+
+    /// Địa chỉ máy chủ nhà (http://IP:cổng). Đồng hồ chỉ đồng bộ khi Wi-Fi đang bật và đã ghép.
+    @MainActor func setHomeServer(_ url: String) async -> Bool {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard u.hasPrefix("http://") || u.hasPrefix("https://") else { deviceError = "url"; return false }
+        deviceError = nil
+        return await sendJSON(["t": "set_server", "url": u])
     }
 
     @MainActor func sendLocation(lat: Double, lon: Double, accuracy: Double) async -> Bool {
@@ -221,6 +247,13 @@ final class WatchBLE: NSObject, ObservableObject {
             resumeAck()
         case "done":
             resumeDone(obj["ok"] as? Bool ?? false, obj["msg"] as? String ?? "")
+        case "dev":
+            let info = DeviceInfo(id: obj["id"] as? String ?? "", name: obj["name"] as? String ?? "",
+                                  type: obj["type"] as? String ?? "sw", fw: obj["fw"] as? String ?? "")
+            device = info
+            if !info.name.isEmpty { watchName = info.name }
+        case "err" where (obj["msg"] as? String) == "name" || (obj["msg"] as? String) == "url":
+            deviceError = obj["msg"] as? String
         case "err":
             let msg = obj["msg"] as? String ?? "lỗi"
             resumeReady(false)
@@ -251,6 +284,7 @@ final class WatchBLE: NSObject, ObservableObject {
     }
 
     private func reset() {
+        device = nil
         ctrl = nil; dataChar = nil; stat = nil; audio = nil
         voicePackets = [:]; listening = false
         resumeReady(false); resumeAck(); resumeDone(false, "Mất kết nối.")

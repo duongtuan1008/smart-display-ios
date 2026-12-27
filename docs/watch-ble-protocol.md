@@ -60,3 +60,13 @@ Mỗi lần ghi gồm: `offset` (uint32) + dữ liệu (tối đa MTU-3-4 byte).
 - `{"t":"need_loc"}`: app Bản đồ trên đồng hồ cần vị trí mới.
 
 Ảnh hiển thị vừa khít 320x240, giữ tỉ lệ. Nếu `save` là true, đồng hồ lưu ảnh vào `/sdcard/BLE/IMG_xxxx.jpg`.
+
+## Nhận diện thiết bị (firmware 3.1+)
+
+App → đồng hồ (CTRL):
+- `{"t":"dev_info"}`: đồng hồ trả qua STAT `{"t":"dev","id":"sw-<12 hex MAC>","name":"...","type":"sw","fw":"..."}`. App gửi lệnh này mỗi lần nối.
+- `{"t":"set_name","name":"..."}`: tối đa 24 byte UTF-8, đồng hồ cắt đúng ranh giới chữ, lưu NVS, trả lại `{"t":"dev",...}`. Tên mới cũng là tên Bluetooth.
+- `{"t":"set_server","url":"http://IP:cổng"}`: lưu địa chỉ máy chủ nhà. Đúng thì không trả lời.
+
+Lỗi: `{"t":"err","msg":"name"}` hoặc `{"t":"err","msg":"url"}`.
+Khóa không bao giờ đi qua các lệnh này; ghép và khóa xem docs/esp-protocol.md.

@@ -31,6 +31,8 @@ struct WatchView: View {
     @State private var geminiModel = ""
     @State private var mapsKey = ""
     @State private var showSettings = false
+    @State private var deviceName = ""
+    @AppStorage("home.server") private var homeServer = ""
     @State private var status: String?
     @State private var locator = OneShotLocation()
     @State private var infoLocator = OneShotLocation()
@@ -134,6 +136,7 @@ struct WatchView: View {
             .onChange(of: ble.state) { st in
                 if st == .connected {
                     Task {
+                        await ble.requestDeviceInfo()
                         await sendInfo()
                         if autoFollow && !nav.following { await nav.startFollowing() }
                         await taskStore.refresh()
@@ -561,8 +564,36 @@ struct WatchView: View {
                 } header: {
                     Text("Việc cần làm")
                 } footer: {
-                    Text("Notion: vào notion.so/my-integrations tạo integration, chép token. Mở database việc cần làm, bấm ••• > Connections, thêm integration đó, rồi dán link database vào đây. App lấy việc chưa xong có ngày hôm nay hoặc quá hạn. Lịch Google: thêm tài khoản Google vào Cài đặt iPhone > Lịch > Tài khoản.")
+                    Text("Notion: vào app.notion.com/developers/connections, bấm New connection, chọn API token, mở tab Configuration và chép token. Mở trang hoặc database việc cần làm, bấm ••• > Connections, thêm kết nối đó, rồi dán link vào đây. App lấy việc chưa xong có ngày hôm nay hoặc quá hạn. Lịch Google: thêm tài khoản Google vào Cài đặt iPhone > Lịch > Tài khoản.")
                 }
+                Section {
+                    if let d = ble.device {
+                        HStack { Text("Mã"); Spacer(); Text(d.id).font(.system(.footnote, design: .monospaced)).foregroundColor(.secondary).textSelection(.enabled) }
+                        if !d.fw.isEmpty { HStack { Text("Firmware"); Spacer(); Text(d.fw).foregroundColor(.secondary) } }
+                        HStack {
+                            TextField("Tên đồng hồ", text: $deviceName)
+                            Button("Đổi tên") { Task { _ = await ble.setDeviceName(deviceName) } }
+                                .disabled(deviceName.trimmingCharacters(in: .whitespaces).isEmpty || deviceName == d.name)
+                        }
+                        if deviceName.utf8.count > 24 {
+                            Text("Tên dài hơn 24 byte sẽ bị cắt bớt.").font(.footnote).foregroundColor(.orange)
+                        }
+                    } else if ble.state == .connected {
+                        Text("Đồng hồ chưa gửi mã nhận diện (cần firmware 3.1 trở lên).").foregroundColor(.secondary)
+                    } else {
+                        Text("Nối đồng hồ để xem mã và đổi tên.").foregroundColor(.secondary)
+                    }
+                    TextField("Máy chủ nhà, ví dụ http://192.168.1.10:8080", text: $homeServer)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).disableAutocorrection(true)
+                    if ble.deviceError == "name" { Text("Đồng hồ không nhận tên này.").font(.footnote).foregroundColor(.red) }
+                    if ble.deviceError == "url" { Text("Địa chỉ máy chủ không hợp lệ, cần bắt đầu bằng http://").font(.footnote).foregroundColor(.red) }
+                } header: {
+                    Text("Thiết bị")
+                } footer: {
+                    Text("Mỗi đồng hồ có mã riêng không đổi. Tên mới cũng là tên Bluetooth. Đồng hồ chỉ đồng bộ với máy chủ nhà khi Wi-Fi trên đồng hồ đang bật và đã ghép trong tab Nhà.")
+                }
+                .onAppear { deviceName = ble.device?.name ?? "" }
+                .onChange(of: ble.device) { d in if let d { deviceName = d.name } }
             }
             .navigationTitle("Cài đặt")
             .toolbar {
@@ -574,6 +605,9 @@ struct WatchView: View {
                         Keychain.set(TaskStore.notionTokenAccount, notionToken.trimmingCharacters(in: .whitespacesAndNewlines))
                         UserDefaults.standard.set(Notion.databaseID(from: notionDB), forKey: TaskStore.notionDBKey)
                         Task { await taskStore.refresh() }
+                        if ble.state == .connected && !homeServer.trimmingCharacters(in: .whitespaces).isEmpty {
+                            Task { _ = await ble.setHomeServer(homeServer) }
+                        }
                         if !mapsKey.isEmpty { provider = .google }
                         showSettings = false
                     }
