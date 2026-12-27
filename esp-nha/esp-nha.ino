@@ -1,0 +1,624 @@
+/*
+  Firmware chung cho các mạch ESP trong nhà (ESP32-CAM, ESP32-S3 CAM, công tắc rơ-le).
+  - Lần đầu bật: mạch tự tạo khóa riêng 32 byte và chờ ghép qua Bluetooth trong 10 phút, đèn chớp nhẹ mỗi 2 giây.
+    Trong app SmartWatch: tab Nhà, Thêm mạch ESP, chọn mạch, đếm số lần đèn nháy rồi chọn WiFi.
+  - Ghép xong, mạch tắt hẳn Bluetooth, chỉ nối tới máy chủ nhà và ký mọi yêu cầu bằng khóa của nó.
+  - Cài lại từ đầu với khóa mới: rút, cắm nguồn 5 lần liên tiếp, mỗi lần để bật khoảng 2 giây.
+  Giao thức: docs/esp-protocol.md
+
+  Arduino IDE: gói "esp32" của Espressif bản 3.3.13 (bản 4.0 đổi thư viện Bluetooth, chưa dùng được), thư viện "ArduinoJson" bản 7.
+  Công cụ > Partition Scheme: chọn "Huge APP (3MB No OTA)".
+*/
+
+// ====== CHỌN LOẠI MẠCH ======
+// 1 = công tắc rơ-le, 2 = ESP32-CAM AI Thinker, 3 = ESP32-S3 CAM (kiểu Freenove N16R8)
+#ifndef BOARD
+#define BOARD 2
+#endif
+
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <esp_mac.h>
+#include <esp_random.h>
+#include <esp_system.h>
+#include <esp_timer.h>
+#include <mbedtls/base64.h>
+#if ESP_ARDUINO_VERSION_MAJOR != 3
+#error "Cài gói esp32 bản 3.3.13: Công cụ > Board > Boards Manager > esp32 > chọn 3.3.13"
+#endif
+#include <BLEDevice.h>
+#if CONFIG_BLUEDROID_ENABLED && __has_include(<BLE2902.h>)
+#include <BLE2902.h>
+#define NEED_2902 1  // NimBLE tự thêm mục này
+#endif
+#include "nha_crypto.h"
+
+// Đèn báo khi ghép. RGB = đèn WS2812 trên mạch. Sửa cho đúng mạch của bạn, vì phải đếm số lần đèn nháy để ghép.
+#ifndef LED_PIN
+#if BOARD == 2
+#define LED_PIN 33
+#define LED_LOW 1   // đèn đỏ mặt sau, sáng khi chân ở mức thấp
+#elif CONFIG_IDF_TARGET_ESP32
+#define LED_PIN 2
+#elif CONFIG_IDF_TARGET_ESP32C6
+#define LED_PIN 8
+#define LED_RGB 1
+#else
+#define LED_PIN 48
+#define LED_RGB 1
+#endif
+#endif
+
+#define FW_VERSION "1.1"
+
+// ====== CHỨC NĂNG CỦA MẠCH ======
+// Mạch tự báo các dòng dưới đây cho máy chủ, app tự hiện đúng nút cho từng loại. Sửa cho đúng mạch của bạn:
+//   mã, loại ("switch" hoặc "lock"), kiểu ("light" đèn, "fan" quạt, "pump" bơm, "plug" ổ cắm), tên, chân GPIO, kích mức thấp?,
+//   chỉnh mức: 0 = chỉ bật tắt, 1 = thanh trượt độ sáng, 3 = ba nấc Thấp/Trung bình/Cao.
+// Chỉ đặt chỉnh mức khi chân đó nối MOSFET hoặc mạch công suất nhận PWM. Rơ-le thì để 0.
+struct Output { const char *id, *kind, *look, *name; int pin; bool activeLow; uint8_t adjust; volatile bool on; volatile uint8_t level; };
+#if BOARD == 1
+#define TYPE "rl"
+#if CONFIG_IDF_TARGET_ESP32
+Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 26, true, 0, false, 100}, {"r2", "switch", "", "Công tắc 2", 27, true, 0, false, 100}};
+#else
+Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 18, true, 0, false, 100}, {"r2", "switch", "", "Công tắc 2", 19, true, 0, false, 100}};
+#endif
+#define HAS_OUTPUTS 1
+#include "cam_bien.h"
+#else
+#define TYPE "cam"
+#include <esp_camera.h>
+#include <esp_http_server.h>
+#if BOARD == 2
+Output outputs[] = {{"flash", "switch", "light", "Đèn flash", 4, false, 1, false, 30}};
+#define MAX_DUTY 128  // đèn flash trên mạch rất nóng, chỉ chạy tối đa nửa công suất
+#define HAS_OUTPUTS 1
+#endif
+#endif
+#ifndef MAX_DUTY
+#define MAX_DUTY 255
+#endif
+
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
+Preferences prefs;
+String devId, keyText, wifiName, wifiPass, serverUrl;
+uint8_t key[32];
+int64_t clockOffset = 0, lastStamp = 0;
+char camToken[33] = "";
+bool pairing = false;
+
+int64_t upMs() { return esp_timer_get_time() / 1000; }
+
+String hex(const uint8_t *d, size_t n) {
+  String s;
+  char b[3];
+  for (size_t i = 0; i < n; i++) { snprintf(b, sizeof b, "%02x", d[i]); s += b; }
+  return s;
+}
+
+String sha256(const String &t) {
+  uint8_t out[32];
+  nhaSha256((const uint8_t *)t.c_str(), t.length(), out);
+  return hex(out, 32);
+}
+
+String sign(const String &t) {
+  uint8_t out[32];
+  nhaHmac(key, (const uint8_t *)t.c_str(), t.length(), out);
+  return hex(out, 32);
+}
+
+// So sánh không để lộ vị trí sai qua thời gian.
+bool same(const String &a, const String &b) {
+  if (a.length() != b.length()) return false;
+  uint8_t d = 0;
+  for (size_t i = 0; i < a.length(); i++) d |= a[i] ^ b[i];
+  return d == 0;
+}
+
+// Gọi máy chủ bằng HTTP. Tự viết gọn vì thư viện HTTPClient chiếm quá nhiều IRAM khi có cả camera và Bluetooth.
+// Trả về mã HTTP, hoặc -1 nếu không nối được hay trả lời dở dang.
+int httpCall(const char *method, const char *path, const String &headers, const String &body, String &reply, String &replySign, uint32_t waitMs) {
+  String host = serverUrl.substring(serverUrl.startsWith("http://") ? 7 : 0);
+  int port = 80, colon = host.indexOf(':');
+  if (colon > 0) { port = host.substring(colon + 1).toInt(); host.remove(colon); }
+  WiFiClient c;
+  if (!c.connect(host.c_str(), port, 5000)) return -1;
+  String q = String(method) + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n" + headers;
+  if (body.length()) q += "Content-Type: application/json\r\nContent-Length: " + String(body.length()) + "\r\n";
+  c.print(q + "\r\n" + body);
+  int64_t end = upMs() + waitMs;
+  String line;
+  int code = 0, length = -1;
+  while (true) {  // dòng trạng thái và các tiêu đề
+    int b = c.read();
+    if (b < 0) {
+      if (!c.connected() || upMs() > end) return -1;
+      delay(5);
+      continue;
+    }
+    if (b != '\n') {
+      if (b != '\r' && line.length() < 300) line += (char)b;
+      continue;
+    }
+    if (line.isEmpty()) break;
+    if (!code) {
+      code = line.substring(line.indexOf(' ') + 1).toInt();
+    } else {
+      int at = line.indexOf(':');
+      String name = line.substring(0, at), value = line.substring(at + 1);
+      name.toLowerCase();
+      value.trim();
+      if (name == "content-length") length = value.toInt();
+      if (name == "x-nha-sign") replySign = value;
+    }
+    line = "";
+  }
+  if (length < 0 || length > 4096) return -1;
+  reply = "";
+  reply.reserve(length);
+  while ((int)reply.length() < length) {
+    int b = c.read();
+    if (b >= 0) { reply += (char)b; continue; }
+    if (!c.connected() || upMs() > end) return -1;
+    delay(5);
+  }
+  return code;
+}
+
+void loadIdentity() {
+  uint8_t mac[6];
+  esp_efuse_mac_get_default(mac);
+  devId = String(TYPE "-") + hex(mac, 6);
+  if (prefs.getBytes("key", key, 32) != 32) {
+    esp_fill_random(key, 32);  // WiFi đã bật nên đây là số ngẫu nhiên thật
+    prefs.putBytes("key", key, 32);
+  }
+  uint8_t b[48];
+  size_t n = 0;
+  mbedtls_base64_encode(b, sizeof b, &n, key, 32);
+  keyText = String((char *)b).substring(0, 43);
+  keyText.replace('+', '-');
+  keyText.replace('/', '_');
+}
+
+// ---------- Ghép qua Bluetooth ----------
+#define PAIR_SERVICE "7a0b1001-3c4d-4e5f-8a9b-5357415443a1"
+#define PAIR_WRITE "7a0b1002-3c4d-4e5f-8a9b-5357415443a1"
+#define PAIR_NOTIFY "7a0b1003-3c4d-4e5f-8a9b-5357415443a1"
+enum { M_PHONE_PUB = 1, M_ESP_PUB, M_PHONE_COMMIT, M_ESP_COMMIT, M_PHONE_NONCE, M_ESP_NONCE, M_SEALED, M_FAIL = 15 };
+
+struct Frame { uint16_t len; uint8_t d[200]; };  // len = 0: vừa nối, len = 1: vừa ngắt
+QueueHandle_t frames;
+BLEServer *bleServer = nullptr;
+BLECharacteristic *notifyChar = nullptr;
+NhaSession session;
+uint8_t msg[700], phoneCommit[32], espNonce[16];
+size_t msgLen = 0;
+char pin[4] = "";
+int stage = 0, wrongPins = 0;
+int64_t blinkStart = 0, linkStart = 0;
+
+void led(bool on) {
+#ifdef LED_RGB
+  rgbLedWrite(LED_PIN, 0, on ? 60 : 0, on ? 60 : 0);
+#elif defined(LED_LOW)
+  digitalWrite(LED_PIN, on ? LOW : HIGH);
+#else
+  digitalWrite(LED_PIN, on ? HIGH : LOW);
+#endif
+}
+
+// Chờ ghép: chớp nhẹ mỗi 2 giây. Đã nối: nháy 3 nhóm, mỗi nhóm 1 đến 5 lần, nghỉ dài rồi lặp lại.
+void updateLed() {
+  if (stage < 2 || stage > 4) return led(upMs() % 2000 < 60);
+  int total = 3000;
+  for (int i = 0; i < 3; i++) total += (pin[i] - '0') * 600 + 1400;
+  int t = (upMs() - blinkStart) % total;
+  for (int i = 0; i < 3; i++) {
+    int len = (pin[i] - '0') * 600;
+    if (t < len) return led(t % 600 < 280);
+    t -= len + 1400;
+    if (t < 0) break;
+  }
+  led(false);
+}
+
+void sendMsg(uint8_t type, const uint8_t *d, size_t n) {
+  size_t at = 0;
+  do {
+    uint8_t f[162];
+    size_t part = min((size_t)160, n - at);
+    f[0] = type;
+    f[1] = at + part == n;
+    memcpy(f + 2, d + at, part);
+    notifyChar->setValue(f, part + 2);
+    notifyChar->notify();
+    at += part;
+    delay(20);
+  } while (at < n);
+}
+
+void dropLink(uint8_t reason) {
+  sendMsg(M_FAIL, &reason, 1);
+  delay(200);
+  stage = 0;
+  session.end();
+  bleServer->disconnect(bleServer->getConnId());
+}
+
+void sendJson(JsonDocument &d) {
+  String t;
+  serializeJson(d, t);
+  static uint8_t out[1100];
+  size_t n = session.seal((const uint8_t *)t.c_str(), t.length(), out, sizeof out);
+  if (n) sendMsg(M_SEALED, out, n);
+}
+
+void onCommand(JsonDocument &in) {
+  String c = in["c"] | "";
+  JsonDocument out;
+  out["c"] = c;
+  if (c == "info") {
+    out["id"] = devId;
+    out["key"] = keyText;
+    out["name"] = "ESP-" + devId.substring(devId.length() - 4);
+    out["fw"] = FW_VERSION;
+    JsonArray nets = out["nets"].to<JsonArray>();
+    int n = WiFi.scanNetworks();
+    for (int i = 0; i < n && nets.size() < 10; i++) {
+      String name = WiFi.SSID(i);
+      bool seen = name.isEmpty();
+      for (JsonVariant v : nets) seen = seen || v.as<String>() == name;
+      if (!seen) nets.add(name);
+    }
+    WiFi.scanDelete();
+  } else if (c == "wifi") {
+    wifiName = in["ssid"] | "";
+    wifiPass = in["pass"] | "";
+    serverUrl = in["server"] | "";
+    WiFi.disconnect();
+    WiFi.begin(wifiName.c_str(), wifiPass.c_str());
+    int64_t end = upMs() + 20000;
+    while (WiFi.status() != WL_CONNECTED && upMs() < end) { updateLed(); delay(20); }
+    bool ok = WiFi.status() == WL_CONNECTED, reach = false;
+    if (ok) {
+      String reply, sig;
+      reach = httpCall("GET", "/", "", "", reply, sig, 5000) == 200;
+    }
+    out["wifi"] = ok;
+    out["server"] = reach;
+  } else if (c == "save") {
+    bool ok = !wifiName.isEmpty() && !serverUrl.isEmpty();
+    if (ok) {
+      prefs.putString("ssid", wifiName);
+      prefs.putString("pass", wifiPass);
+      prefs.putString("server", serverUrl);
+    }
+    out["ok"] = ok;
+    sendJson(out);
+    if (ok) { delay(1000); ESP.restart(); }
+    return;
+  }
+  sendJson(out);
+}
+
+void onMessage(uint8_t type) {
+  if (type == M_PHONE_PUB && stage == 1 && msgLen == 65 && session.begin() && session.agree(msg)) {
+    uint8_t r[3];
+    do esp_fill_random(r, 3); while (r[0] >= 255 || r[1] >= 255 || r[2] >= 255);  // chia đều cho 5
+    for (int i = 0; i < 3; i++) pin[i] = '1' + r[i] % 5;
+    esp_fill_random(espNonce, 16);
+    blinkStart = upMs();
+    stage = 2;
+    return sendMsg(M_ESP_PUB, session.pub, 65);
+  }
+  if (type == M_PHONE_COMMIT && stage == 2 && msgLen == 32) {
+    memcpy(phoneCommit, msg, 32);
+    uint8_t c[32];
+    session.commit('e', pin, espNonce, c);
+    stage = 3;
+    return sendMsg(M_ESP_COMMIT, c, 32);
+  }
+  if (type == M_PHONE_NONCE && stage == 3 && msgLen == 16) {
+    uint8_t c[32];
+    if (!session.commit('p', pin, msg, c) || !nhaEqual(c, phoneCommit, 32)) {
+      wrongPins++;
+      return dropLink(1);
+    }
+    stage = 5;
+    return sendMsg(M_ESP_NONCE, espNonce, 16);
+  }
+  if (type == M_SEALED && stage == 5) {
+    static uint8_t plain[sizeof msg];
+    size_t n = 0;
+    JsonDocument d;
+    if (session.open(msg, msgLen, plain, sizeof plain, &n) && !deserializeJson(d, (const char *)plain, n)) return onCommand(d);
+  }
+  dropLink(2);
+}
+
+class PairServer : public BLEServerCallbacks {
+  void onConnect(BLEServer *) override { Frame f; f.len = 0; xQueueSend(frames, &f, 0); }
+  void onDisconnect(BLEServer *) override { Frame f; f.len = 1; xQueueSend(frames, &f, 0); }
+};
+class PairWrite : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *c) override {
+    Frame f;
+    f.len = c->getLength();
+    if (f.len < 2 || f.len > sizeof f.d) return;
+    memcpy(f.d, c->getData(), f.len);
+    xQueueSend(frames, &f, 0);
+  }
+};
+
+void startPairing() {
+  pairing = true;
+#ifndef LED_RGB
+  pinMode(LED_PIN, OUTPUT);
+#endif
+  led(false);
+  frames = xQueueCreate(8, sizeof(Frame));
+  String name = "Nha-" TYPE "-" + devId.substring(devId.length() - 4);
+  BLEDevice::init(name.c_str());
+  BLEDevice::setMTU(200);
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new PairServer());
+  BLEService *sv = bleServer->createService(PAIR_SERVICE);
+  sv->createCharacteristic(PAIR_WRITE, BLECharacteristic::PROPERTY_WRITE)->setCallbacks(new PairWrite());
+  notifyChar = sv->createCharacteristic(PAIR_NOTIFY, BLECharacteristic::PROPERTY_NOTIFY);
+#ifdef NEED_2902
+  notifyChar->addDescriptor(new BLE2902());
+#endif
+  sv->start();
+  BLEAdvertising *ad = BLEDevice::getAdvertising();
+  ad->addServiceUUID(PAIR_SERVICE);
+  ad->setScanResponse(true);
+  BLEDevice::startAdvertising();
+  Serial.printf("Chờ ghép qua Bluetooth: %s\n", name.c_str());
+}
+
+void stopPairing(const char *why) {
+  BLEDevice::deinit(true);
+  pairing = false;
+  led(false);
+  Serial.printf("Đã tắt Bluetooth (%s). Rút và cắm lại nguồn để ghép.\n", why);
+}
+
+void pairingLoop() {
+  Frame f;
+  while (xQueueReceive(frames, &f, 0)) {
+    if (f.len < 2) {
+      session.end();
+      msgLen = 0;
+      stage = f.len == 0 ? 1 : 0;
+      linkStart = upMs();
+      if (f.len == 1) {
+        if (wrongPins >= 3) return stopPairing("nhập sai mã 3 lần");
+        delay(200);
+        BLEDevice::startAdvertising();
+      }
+      continue;
+    }
+    if (stage == 0) continue;
+    size_t n = f.len - 2;
+    if (msgLen + n > sizeof msg) { msgLen = 0; dropLink(2); continue; }
+    memcpy(msg + msgLen, f.d + 2, n);
+    msgLen += n;
+    if (f.d[1]) { onMessage(f.d[0]); msgLen = 0; }
+  }
+  updateLed();
+  if (stage && stage < 5 && upMs() - linkStart > 120000) dropLink(2);  // nối mà không nhập mã
+  if (!stage && upMs() > 600000) stopPairing("quá 10 phút");
+}
+
+// ---------- Camera ----------
+#if BOARD != 1
+bool startCamera() {
+  camera_config_t c = {};
+#if BOARD == 2
+  int p[] = {32, -1, 0, 26, 27, 35, 34, 39, 36, 21, 19, 18, 5, 25, 23, 22};
+#else
+  int p[] = {-1, -1, 15, 4, 5, 16, 17, 18, 12, 10, 8, 9, 11, 6, 7, 13};
+#endif
+  c.pin_pwdn = p[0]; c.pin_reset = p[1]; c.pin_xclk = p[2]; c.pin_sccb_sda = p[3]; c.pin_sccb_scl = p[4];
+  c.pin_d7 = p[5]; c.pin_d6 = p[6]; c.pin_d5 = p[7]; c.pin_d4 = p[8]; c.pin_d3 = p[9]; c.pin_d2 = p[10]; c.pin_d1 = p[11]; c.pin_d0 = p[12];
+  c.pin_vsync = p[13]; c.pin_href = p[14]; c.pin_pclk = p[15];
+  c.xclk_freq_hz = 20000000;
+  c.ledc_timer = LEDC_TIMER_0;
+  c.ledc_channel = LEDC_CHANNEL_0;
+  c.pixel_format = PIXFORMAT_JPEG;
+  c.jpeg_quality = 12;
+  bool ram = psramFound();  // không có PSRAM thì chỉ đủ chỗ cho hình nhỏ
+  c.frame_size = ram ? FRAMESIZE_VGA : FRAMESIZE_QVGA;
+  c.fb_count = ram ? 2 : 1;
+  c.fb_location = ram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+  c.grab_mode = ram ? CAMERA_GRAB_LATEST : CAMERA_GRAB_WHEN_EMPTY;
+  return esp_camera_init(&c) == ESP_OK;
+}
+
+esp_err_t streamHandler(httpd_req_t *req) {
+  char query[64] = "", t[40] = "";
+  httpd_req_get_url_query_str(req, query, sizeof query);
+  httpd_query_key_value(query, "t", t, sizeof t);
+  if (!camToken[0] || !same(t, camToken)) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "khong co quyen");
+  httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=nha");
+  while (true) {
+    int64_t start = upMs();
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (!fb) return ESP_FAIL;
+    char head[96];
+    int n = snprintf(head, sizeof head, "\r\n--nha\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", (unsigned)fb->len);
+    esp_err_t r = httpd_resp_send_chunk(req, head, n);
+    if (r == ESP_OK) r = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
+    esp_camera_fb_return(fb);
+    if (r != ESP_OK) return r;
+    int64_t rest = 80 - (upMs() - start);  // tối đa khoảng 12 hình/giây cho mạch đỡ nóng
+    if (rest > 0) delay(rest);
+  }
+}
+
+void startStream() {
+  httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+  cfg.server_port = 81;
+  cfg.lru_purge_enable = true;
+  httpd_handle_t server = nullptr;
+  httpd_uri_t uri = {};
+  uri.uri = "/stream";
+  uri.method = HTTP_GET;
+  uri.handler = streamHandler;
+  if (httpd_start(&server, &cfg) == ESP_OK) httpd_register_uri_handler(server, &uri);
+}
+#endif
+
+// ---------- Nói chuyện với máy chủ ----------
+bool cameraOk = false;
+
+String statusBody(bool wait) {
+  JsonDocument d;
+  d["fw"] = FW_VERSION;
+  d["wait"] = wait;
+  JsonArray ch = d["ch"].to<JsonArray>();
+#if BOARD != 1
+  if (cameraOk) {
+    JsonObject o = ch.add<JsonObject>();
+    o["id"] = "cam"; o["kind"] = "camera"; o["state"] = ""; o["port"] = 81; o["path"] = "/stream";
+    o["name"] = "Camera";
+  }
+#endif
+#if HAS_OUTPUTS
+  for (auto &r : outputs) {
+    JsonObject o = ch.add<JsonObject>();
+    o["id"] = r.id; o["kind"] = r.kind; o["name"] = r.name; o["state"] = r.on ? "on" : "off";
+    if (r.look[0]) o["type"] = r.look;
+    if (r.adjust) o["level"] = r.level;
+    if (r.adjust > 1) o["steps"] = r.adjust;
+  }
+#endif
+#if BOARD == 1
+  for (Sensor *v : {&temp, &humi, &lux}) {
+    if (!v->ok) continue;
+    JsonObject o = ch.add<JsonObject>();
+    o["id"] = v->id; o["kind"] = "sensor"; o["name"] = v->name;
+    o["state"] = String(v->value, v == &lux ? 0 : 1) + " " + v->unit;
+  }
+#endif
+  String s;
+  serializeJson(d, s);
+  return s;
+}
+
+#if HAS_OUTPUTS
+void setOutput(Output &r, bool on) {
+  if (r.adjust) {
+    uint32_t duty = on ? (uint32_t)r.level * MAX_DUTY / 100 : 0;
+    ledcWrite(r.pin, r.activeLow ? 255 - duty : duty);
+  } else {
+    digitalWrite(r.pin, on != r.activeLow ? HIGH : LOW);
+  }
+  r.on = on;
+}
+
+void startOutputs() {
+  uint8_t channel = 2;  // camera dùng kênh 0 và bộ đếm giờ 0
+  for (auto &r : outputs) {
+    if (r.adjust) {
+      ledcAttachChannel(r.pin, 5000, 8, channel++);
+    } else {
+      digitalWrite(r.pin, r.activeLow ? HIGH : LOW);
+      pinMode(r.pin, OUTPUT);
+    }
+    setOutput(r, false);
+  }
+}
+#endif
+
+// Trả về true khi máy chủ nhận và chữ ký trả lời đúng.
+bool syncOnce(bool wait) {
+  String body = statusBody(wait);
+  int64_t now = upMs() + clockOffset;
+  if (now <= lastStamp) now = lastStamp + 1;
+  lastStamp = now;
+  String stamp = String((long long)now);
+  String reply, sig;
+  int code = httpCall("POST", "/esp/sync",
+                      "X-Nha-Id: " + devId + "\r\nX-Nha-Time: " + stamp + "\r\nX-Nha-Sign: " + sign(devId + "|" + stamp + "|" + sha256(body)) + "\r\n",
+                      body, reply, sig, 28000);
+  JsonDocument d;
+  if (code == 401 && !deserializeJson(d, reply) && d["time"].is<int64_t>()) {
+    clockOffset = d["time"].as<int64_t>() - upMs();
+    lastStamp = 0;
+    return false;
+  }
+  if (code != 200 || !same(sig, sign("r|" + stamp + "|" + sha256(reply))) || deserializeJson(d, reply)) return false;
+  strlcpy(camToken, d["cam"] | "", sizeof camToken);
+#if HAS_OUTPUTS
+  for (auto &r : outputs) {
+    JsonVariant v = d["set"][r.id], l = d["lvl"][r.id];
+    if (v.is<bool>()) setOutput(r, v.as<bool>());
+    if (r.adjust && l.is<int>() && l.as<int>() >= 1 && l.as<int>() <= 100) {
+      r.level = l.as<int>();
+      setOutput(r, true);
+    }
+  }
+#endif
+  return true;
+}
+
+void syncTask(void *) {
+  bool ok = false;
+  while (true) {
+    if (WiFi.status() != WL_CONNECTED) { ok = false; delay(500); continue; }
+    bool was = ok;
+#if BOARD == 1
+    readSensors();
+#endif
+    ok = syncOnce(ok);  // lần đầu báo ngay, sau đó giữ kết nối để chờ lệnh
+    if (ok != was) Serial.println(ok ? "Đã nối máy chủ nhà." : "Chưa nối được máy chủ (hoặc chưa thêm mạch vào app).");
+    if (!ok) delay(3000);
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+#if HAS_OUTPUTS
+  startOutputs();
+#endif
+  psa_crypto_init();
+  prefs.begin("nha");
+  // Cắm lại nguồn 5 lần liên tiếp thì xóa hết. Không tính những lần tự khởi động lại do nguồn yếu.
+  int boots = esp_reset_reason() == ESP_RST_POWERON ? prefs.getInt("boots", 0) + 1 : 0;
+  if (boots >= 5) { prefs.clear(); boots = 0; Serial.println("Đã xóa cài đặt, tạo khóa mới."); }
+  prefs.putInt("boots", boots);
+
+  WiFi.mode(WIFI_STA);
+  loadIdentity();
+  wifiName = prefs.getString("ssid", "");
+  wifiPass = prefs.getString("pass", "");
+  serverUrl = prefs.getString("server", "");
+  Serial.printf("\nMạch %s, bản " FW_VERSION "\n", devId.c_str());
+  if (wifiName.isEmpty() || serverUrl.isEmpty()) return startPairing();
+
+  WiFi.setAutoReconnect(true);
+  WiFi.setSleep(false);
+  WiFi.begin(wifiName.c_str(), wifiPass.c_str());
+#if BOARD != 1
+  cameraOk = startCamera();
+  Serial.println(cameraOk ? "Camera sẵn sàng." : "Không mở được camera: kiểm tra cáp và nguồn 5V.");
+  if (cameraOk) startStream();
+#endif
+#if BOARD == 1
+  findSensors();
+#endif
+  xTaskCreate(syncTask, "sync", 10240, nullptr, 1, nullptr);
+}
+
+void loop() {
+  static bool cleared = false;
+  if (!cleared && millis() > 8000) { prefs.putInt("boots", 0); cleared = true; }
+  if (pairing) pairingLoop();
+  delay(pairing ? 5 : 50);
+}

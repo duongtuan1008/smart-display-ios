@@ -1,0 +1,90 @@
+# Giao thức mạch ESP và máy chủ nhà
+
+Máy chủ: `may-chu-nha/esp.py`. Firmware mẫu: `esp-nha/esp-nha.ino`.
+
+## Nhận diện
+- **id**: `<loại>-<12 hex viết thường của MAC gốc>`. Loại: `sw` đồng hồ, `cam` camera, `sen` cảm biến, `rl` công tắc, `sd` Smart Display. id không phải bí mật.
+- **key**: 32 byte ngẫu nhiên, tạo trên mạch ở lần bật đầu, lưu trong NVS. Dạng chữ: base64url không có `=`, 43 ký tự. Không suy ra từ MAC, không nằm trong mã nguồn.
+- **name**: UTF-8, tối đa 24 byte.
+- **Link ghép / QR**: `smarthome://pair?id=<id>&key=<key>&name=<tên mã hóa URL>&type=<loại>`. App luôn hỏi chủ nhà trước khi thêm. Ai thấy link này là có khóa, nên chỉ hiện khi người dùng yêu cầu.
+
+Ghép lại cùng id với khóa mới sẽ thay khóa cũ và giữ quyền đã cấp. Gỡ mạch trong app là khóa hết tác dụng.
+
+## Ghép qua Bluetooth
+Cách chính, dùng cho mọi mạch. Mạch chỉ bật dịch vụ này khi chưa cài đặt hoặc khi người dùng chủ động vào chế độ ghép, tối đa 10 phút, và tắt sau 3 lần nhập sai mã. Ghép xong thì tắt.
+
+- Dịch vụ `7A0B1001-3C4D-4E5F-8A9B-5357415443A1`, app ghi (write có phản hồi) vào `7A0B1002-…`, mạch báo (notify) qua `7A0B1003-…`. Không dùng bonding của hệ thống.
+- Tên quảng bá: `Nha-<loại>-<4 hex cuối của id>`.
+- Mỗi gói: `[loại][1 nếu là gói cuối, 0 nếu còn][tối đa 160 byte]`. Ghép các gói lại thành một tin.
+
+| Loại | Chiều | Nội dung |
+|---|---|---|
+| 1 | app → mạch | khóa công khai P-256 của app, 65 byte không nén |
+| 2 | mạch → app | khóa công khai P-256 của mạch, 65 byte. Mạch bắt đầu nháy hoặc hiện mã 3 chữ số ngẫu nhiên, mỗi số 1 đến 5, mỗi lần nối một mã mới |
+| 3 | app → mạch | HMAC(K, `"p"` + mã + nP) |
+| 4 | mạch → app | HMAC(K, `"e"` + mã + nE) |
+| 5 | app → mạch | nP, 16 byte ngẫu nhiên. Mạch kiểm tra tin 3; sai thì gửi 15 và ngắt |
+| 6 | mạch → app | nE, 16 byte. App kiểm tra tin 4; sai thì ngắt |
+| 7 | hai chiều | JSON mã hóa, chỉ nhận sau bước 6 |
+| 15 | mạch → app | lỗi: 1 = sai mã, 2 = lỗi khác |
+
+- K = SHA256(`"nha-ble-v1"` + bí mật ECDH 32 byte + khóa công khai app + khóa công khai mạch). HMAC là HMAC-SHA256.
+- Tin 7: AES-256-GCM, bản mã + tag 16 byte. Khóa chiều app → mạch là HMAC(K, `"phone"`), chiều mạch → app là HMAC(K, `"esp"`). Nonce 12 byte = bộ đếm big-endian, mỗi chiều đếm riêng từ 0.
+- Dữ liệu kiểm thử: `Tests/ble/vectors.txt`. Code mẫu: `esp-nha/nha_crypto.h`, `Sources/Nha/NhaBleCrypto.swift`.
+
+Lệnh JSON, mạch trả lời kèm lại `c`:
+1. `{"c":"info"}` → `{"c":"info","id","key","name","fw","nets":["WiFi nhà",…]}`
+2. `{"c":"wifi","ssid","pass","server":"http://192.168.1.20:8080"}` → `{"c":"wifi","wifi":true,"server":true}` sau khi thử nối thật (tối đa 40 giây)
+3. App thêm mạch vào máy chủ, rồi gửi `{"c":"save"}` → `{"c":"save","ok":true}`. Mạch lưu và khởi động lại.
+
+Đồng hồ (`sw`) mặc định chỉ dùng Bluetooth: app bỏ qua lệnh `wifi` và gửi thẳng `save`. Đồng hồ phát được camera qua WiFi thì thêm `"cam":true` và `nets` vào trả lời `info`, khi đó app gửi lệnh `wifi` như mạch khác. Lúc người dùng bật chế độ camera trên đồng hồ, đồng hồ nối WiFi nhà, gọi `/esp/sync` với kênh `camera` và phục vụ MJPEG như mục dưới; tắt chế độ thì tắt WiFi. Với đồng hồ chỉ dùng Bluetooth, `nets` có thể không có. Mạch có màn hình được phép hỏi người dùng đồng ý trước khi gửi tin 2; app chờ tin 2 tối đa 60 giây.
+
+## `POST /esp/sync`
+Mạch luôn là bên gọi, nên không cần mở cổng nào trên router.
+
+| Header | Giá trị |
+|---|---|
+| `X-Nha-Id` | id |
+| `X-Nha-Time` | mili giây Unix (13 chữ số), lần sau phải lớn hơn lần trước, lệch tối đa 120 giây |
+| `X-Nha-Sign` | hex HMAC-SHA256(key 32 byte, `id\|time\|sha256hex(body)`) |
+
+```json
+{"fw":"1.0","wait":true,"ch":[
+  {"id":"r1","kind":"switch","name":"Đèn sân","state":"off"},
+  {"id":"cam","kind":"camera","state":"","port":81,"path":"/stream"}]}
+```
+
+- `ch` tối đa 16 kênh, `id` gồm chữ thường, số và `_`, tối đa 16 ký tự. `kind`: `switch`, `lock` (state `on` hoặc `off`; với khóa cửa, `on` là đang khóa), `sensor` (state là chữ hiện ra), `camera`. Mạch không có gì để điều khiển thì gửi `"ch":[]`.
+- Chức năng thêm, mạch tự báo và app tự hiện đúng nút: `type` là kiểu (`light`, `fan`, `pump`, `plug`…, chữ thường, tối đa 12). Kênh `switch` chỉnh được mức thì gửi `level` 0–100 là mức đang đặt; app hiện thanh trượt. Thêm `steps` 2–5 nếu chỉ có vài nấc; app hiện nút từng nấc.
+- `wait: true`: máy chủ giữ yêu cầu tối đa 20 giây để chờ lệnh. Đặt thời gian chờ phía mạch lớn hơn 25 giây.
+- Quá 45 giây không gọi thì app hiện "Mất kết nối".
+
+Trả lời 200, kèm header `X-Nha-Sign` = hex HMAC-SHA256(key, `r|<X-Nha-Time của yêu cầu>|sha256hex(body trả lời)`):
+
+```json
+{"time":1798000000000,"set":{"r1":true},"lvl":{"r2":60},"name":"Tủ điện","cam":"<mã xem camera>"}
+```
+
+- **Phải kiểm tra chữ ký trước khi làm theo `set`.** Sai chữ ký thì bỏ qua.
+- `lvl`: đặt mức 1–100 và bật kênh đó. Báo lại đúng số vừa nhận trong `level`.
+- Làm xong lệnh thì gọi lại ngay với `state` mới. Máy chủ chờ tối đa 6 giây rồi báo app là mạch không phản hồi, và lệnh bị hủy chứ không chạy muộn.
+- `cam`: luồng MJPEG chỉ phục vụ yêu cầu có `?t=<cam>`.
+
+## Đồng hồ: khi nào được ghép
+- Mỗi tin 1 mở một phiên ghép mới, kể cả trên kết nối đang có của iPhone.
+- iPhone đã bond với đồng hồ được hỏi "Cho phép ghép?" mà không cần bấm Ghép lại trước. Điện thoại lạ phải chờ bấm Ghép lại (mở 10 phút), nếu chưa bấm thì nhận tin 15 [2].
+- Trường hợp nào cũng phải bấm Cho phép trên đồng hồ và nhập đúng mã. Sai 3 lần thì khóa tới khi bấm Ghép lại. Bấm Từ chối thì 60 giây sau mới hỏi lại.
+
+## `POST /esp/frame`: camera ở mạng khác
+Mạch ở cùng mạng với máy chủ thì phục vụ MJPEG như trên. Ở mạng khác, máy chủ không gọi tới mạch được, nên mạch tự gửi hình lên.
+
+1. Lệnh ghép `wifi` có thêm `"remote":"https://….ts.net"` nếu app đang dùng địa chỉ ngoài. Mạch lưu cả hai. Khi nối WiFi, thử `GET /` ở `server` trước (chờ 3 giây), không được thì dùng `remote`. Trong bước ghép, một trong hai tới được là `"server":true`.
+2. Với `https://` phải kiểm tra chứng chỉ (bộ CA có sẵn của ESP-IDF, `esp_crt_bundle`). Không tắt kiểm tra.
+3. Gọi `/esp/sync` như thường, kênh camera là `{"id":"cam","kind":"camera","name":"…","state":"","push":true}`, không cần `port` và `path`.
+4. `POST /esp/frame`, thân là một ảnh JPEG tối đa 256 KB. Header `X-Nha-Id`, `X-Nha-Time` (tăng dần, đếm riêng với `/esp/sync`), `X-Nha-Ch: cam`, `X-Nha-Sign` = hex HMAC-SHA256(key, `f|id|time|ch|sha256hex(body)`).
+5. Trả lời `{"more":true}`: gửi ngay khung tiếp theo. `{"more":false}`: không ai xem, đừng gửi hình; gọi lại với thân rỗng, máy chủ giữ yêu cầu tới 20 giây và trả `more:true` ngay khi có người xem. Trả lời có chữ ký như `/esp/sync`.
+6. Trả lời 409: máy chủ vừa khởi động lại, gọi `/esp/sync` rồi gửi tiếp.
+
+Dùng một kết nối TLS giữ suốt (keep-alive) cho cả `/esp/sync` và `/esp/frame`. Mỗi lần gọi `/esp/frame` cũng tính là mạch còn sống, nên chỉ cần gọi `/esp/sync` lúc bắt đầu, sau 409 và khi tắt phát (`"ch":[]`).
+
+Trả lời 401 có `{"time":<mili giây của máy chủ>}`: chỉnh giờ theo đó rồi thử lại sau vài giây. Mạch chưa được thêm vào app cũng nhận 401.
