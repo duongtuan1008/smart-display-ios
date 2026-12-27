@@ -45,6 +45,7 @@ final class WatchBLE: NSObject, ObservableObject {
     private var canSendWaiter: CheckedContinuation<Void, Never>?
 
     private static let lastKey = "watch.lastPeripheral"
+    private var userDisconnected = false
 
     override init() {
         super.init()
@@ -59,6 +60,11 @@ final class WatchBLE: NSObject, ObservableObject {
             return
         }
         found = []
+        // Đồng hồ đã nối với iPhone ở mức hệ thống (thông báo, pin) thì thường ngừng quảng bá,
+        // nên quét sẽ không thấy: lấy luôn các thiết bị đang nối sẵn có dịch vụ của đồng hồ.
+        let already = central.retrieveConnectedPeripherals(withServices: [Self.service])
+        found = already
+        if already.count == 1, let p = already.first { connect(p); return }
         state = .scanning
         // Quét tất cả rồi lọc theo UUID dịch vụ hoặc tên "SmartWatch".
         central.scanForPeripherals(withServices: nil)
@@ -78,6 +84,7 @@ final class WatchBLE: NSObject, ObservableObject {
     }
 
     func disconnect() {
+        userDisconnected = true
         if let p = peripheral { central.cancelPeripheralConnection(p) }
     }
 
@@ -258,9 +265,15 @@ extension WatchBLE: CBCentralManagerDelegate {
         case .poweredOn:
             if state == .off { state = .idle }
             // Tự nối lại đồng hồ đã dùng lần trước.
-            if let s = UserDefaults.standard.string(forKey: Self.lastKey), let id = UUID(uuidString: s),
-               let p = central.retrievePeripherals(withIdentifiers: [id]).first, peripheral == nil {
-                connect(p)
+            if peripheral == nil {
+                if let p = central.retrieveConnectedPeripherals(withServices: [Self.service]).first {
+                    connect(p)
+                } else if let s = UserDefaults.standard.string(forKey: Self.lastKey), let id = UUID(uuidString: s),
+                          let p = central.retrievePeripherals(withIdentifiers: [id]).first {
+                    connect(p)
+                } else {
+                    scan()
+                }
             }
         default:
             state = .off
@@ -290,6 +303,14 @@ extension WatchBLE: CBCentralManagerDelegate {
         reset()
         self.peripheral = nil
         state = central.state == .poweredOn ? .idle : .off
+        // Tự nối lại: iOS giữ lệnh connect chờ đến khi đồng hồ quay lại trong tầm.
+        if central.state == .poweredOn, !userDisconnected {
+            self.peripheral = peripheral
+            peripheral.delegate = self
+            state = .connecting
+            central.connect(peripheral)
+        }
+        userDisconnected = false
     }
 }
 
