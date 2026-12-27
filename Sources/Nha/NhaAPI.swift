@@ -247,7 +247,9 @@ final class NhaStore: ObservableObject {
 
     func open() async {
         guard let url = NhaAPI.address(addressText) else { phase = .address; return }
-        let api = NhaAPI(base: url, token: Keychain.get(NhaAPI.tokenAccount) ?? "")
+        // Dùng tiếp mã phiên đang có, để đăng nhập vẫn chạy cả khi Keychain không ghi được.
+        let current = self.api?.base == url ? self.api?.token ?? "" : ""
+        let api = NhaAPI(base: url, token: current.isEmpty ? Keychain.get(NhaAPI.tokenAccount) ?? "" : current)
         self.api = api
         if phase != .ready { phase = .loading }
         do {
