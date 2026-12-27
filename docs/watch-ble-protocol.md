@@ -19,6 +19,8 @@ Tất cả số nhiều byte đều là little-endian.
 - `{"t":"note","title":"...","body":"..."}`: hiện thông báo trên đồng hồ.
 - `{"t":"ans","q":"...","text":"..."}`: câu trả lời Gemini để app Gemini trên đồng hồ hiển thị. Nếu text dài quá 480 byte thì chia thành nhiều lệnh. Thêm `"part":i,"last":true|false`, i bắt đầu từ 0.
 
+- `{"t":"info","temp":31,"cond":"Nắng","hi":34,"lo":26,"city":"Hà Nội","steps":5230,"batt":82}`: thông tin cho mặt đồng hồ, gửi khi vừa nối và mỗi 15 phút. batt là pin iPhone. Trường nào cũng có thể thiếu; đồng hồ hiện "--".
+
 ### Chỉ đường (kiểu Apple Watch)
 - `{"t":"route","i":0,"n":N,"p":"...","name":"Hồ Gươm","dlat":21.02,"dlon":105.85}`: tuyến đường dạng Google encoded polyline (5 chữ số), chia thành N phần. Đồng hồ ghép p theo i rồi giải mã. Chỉ phần i=0 có name, dlat và dlon. Tuyến tối đa 400 điểm và được gửi lại khi tính lại đường.
 - `{"t":"nav","lat":..,"lon":..,"hdg":90,"spd":25,"turn":"left","dist":120,"text":"Rẽ trái vào Tràng Tiền","street":"Tràng Tiền","remain":2400,"eta":540}`: gửi khoảng mỗi giây, và gửi ngay khi đổi chỗ rẽ. Đơn vị: hdg là độ (0 = Bắc), spd là km/h, dist và remain là mét, eta là giây.

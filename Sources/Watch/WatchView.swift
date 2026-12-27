@@ -27,6 +27,7 @@ struct WatchView: View {
     @State private var showSettings = false
     @State private var status: String?
     @State private var locator = OneShotLocation()
+    @State private var infoLocator = OneShotLocation()
     @State private var speech = SpeechMaker()
     /// Đọc câu trả lời Gemini qua loa đồng hồ.
     @AppStorage("watch.speakAnswers") private var speakAnswers = true
@@ -112,6 +113,13 @@ struct WatchView: View {
                 guard let pcm, !asking else { return }
                 ble.pendingVoice = nil
                 Task { await askVoice(pcm) }
+            }
+            .onChange(of: ble.state) { st in
+                if st == .connected { Task { await sendInfo() } }
+            }
+            // Cập nhật thời tiết, bước chân, pin trên mặt đồng hồ mỗi 15 phút.
+            .onReceive(Timer.publish(every: 900, on: .main, in: .common).autoconnect()) { _ in
+                if ble.state == .connected { Task { await sendInfo() } }
             }
             .onChange(of: ble.locationRequested) { requested in
                 guard requested else { return }
@@ -432,6 +440,11 @@ struct WatchView: View {
             if ble.state == .connected { _ = await ble.sendAnswer(question: q, text: "Lỗi: " + msg) }
             status = msg
         }
+    }
+
+    private func sendInfo() async {
+        let info = await WatchInfo.collect(location: await infoLocator.current())
+        if ble.state == .connected { _ = await ble.sendJSON(info) }
     }
 
     /// Câu hỏi nói vào mic đồng hồ.

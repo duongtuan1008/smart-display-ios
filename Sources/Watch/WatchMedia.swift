@@ -53,6 +53,7 @@ final class OneShotLocation: NSObject, CLLocationManagerDelegate {
 
     @MainActor func current() async -> CLLocation? {
         await withCheckedContinuation { c in
+            finish(nil) // lần gọi trước còn chờ thì trả nil, tránh treo
             cont = c
             manager.delegate = self
             manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
