@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        core: ["3.3.0", "4.0.0"]
+        core: ["3.3.13"]
         target:
           - {name: esp32cam, fqbn: "esp32:esp32:esp32cam", board: 2}
           - {name: esp32s3cam, fqbn: "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=huge_app", board: 3}

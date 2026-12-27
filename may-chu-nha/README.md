@@ -12,7 +12,7 @@ Máy chủ nhỏ đứng giữa app iPhone (tab **Nhà**) và các camera ESP32-
 Chép thư mục này sang Pi rồi chạy `sh cai-raspberry-pi.sh`. Máy chủ sẽ tự chạy lại mỗi khi Pi khởi động. Xem lại mã cài đặt: `journalctl -u nha -o cat`.
 
 ## Thêm mạch ESP thật
-1. Mở `esp-nha/esp-nha.ino` bằng Arduino IDE (gói esp32, thư viện ArduinoJson bản 7). Sửa dòng `#define BOARD`: 1 = công tắc rơ-le, 2 = ESP32-CAM AI Thinker, 3 = ESP32-S3 CAM. Chọn **Partition Scheme: Huge APP**. Nạp vào mạch.
+1. Mở `esp-nha/esp-nha.ino` bằng Arduino IDE (gói esp32 bản **3.3.13**, thư viện ArduinoJson bản 7). Sửa dòng `#define BOARD`: 1 = công tắc rơ-le, 2 = ESP32-CAM AI Thinker, 3 = ESP32-S3 CAM. Chọn **Partition Scheme: Huge APP**. Nạp vào mạch.
 2. Cắm nguồn, đèn trên mạch chớp nhẹ mỗi 2 giây.
 3. Trong app: tab **Nhà**, biểu tượng con chip, **Thêm mạch ESP**. Chọn mạch vừa thấy.
 4. Đèn nháy 3 nhóm. Nhập số lần nháy của từng nhóm, đặt tên, chọn WiFi 2.4 GHz và nhập mật khẩu.

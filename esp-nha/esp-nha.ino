@@ -6,7 +6,7 @@
   - Cài lại từ đầu với khóa mới: rút, cắm nguồn 5 lần liên tiếp, mỗi lần để bật khoảng 2 giây.
   Giao thức: docs/esp-protocol.md
 
-  Arduino IDE: gói "esp32" của Espressif, thư viện "ArduinoJson" bản 7.
+  Arduino IDE: gói "esp32" của Espressif bản 3.3.13 (bản 4.0 đổi thư viện Bluetooth, chưa dùng được), thư viện "ArduinoJson" bản 7.
   Công cụ > Partition Scheme: chọn "Huge APP (3MB No OTA)".
 */
 
@@ -25,6 +25,9 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <mbedtls/base64.h>
+#if ESP_ARDUINO_VERSION_MAJOR != 3
+#error "Cài gói esp32 bản 3.3.13: Công cụ > Board > Boards Manager > esp32 > chọn 3.3.13"
+#endif
 #include <BLEDevice.h>
 #if CONFIG_BLUEDROID_ENABLED && __has_include(<BLE2902.h>)
 #include <BLE2902.h>
