@@ -41,7 +41,7 @@ struct NhaPeopleView: View {
             .sheet(isPresented: $adding) { NhaAddPersonView(store: store, done: load) }
         }
         .navigationViewStyle(.stack)
-        .preferredColorScheme(.dark)
+        .nhaScheme()
         .task { await load() }
     }
 
@@ -179,7 +179,7 @@ struct NhaAddPersonView: View {
             }
         }
         .navigationViewStyle(.stack)
-        .preferredColorScheme(.dark)
+        .nhaScheme()
     }
 
     private func add() {
@@ -253,7 +253,7 @@ struct NhaAccountView: View {
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Xong") { dismiss() } } }
         }
         .navigationViewStyle(.stack)
-        .preferredColorScheme(.dark)
+        .nhaScheme()
     }
 
     @ViewBuilder private var twoStep: some View {

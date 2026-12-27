@@ -1,163 +1,442 @@
 import SwiftUI
 
-/// Tab "Nhà": camera trực tiếp, thiết bị và phân quyền, đi qua máy chủ nhà.
-struct NhaView: View {
-    /// Link ghép mạch ESP vừa mở từ Camera hoặc Safari, chờ chủ nhà xác nhận.
-    @Binding var pair: NhaPair?
-    @StateObject private var store = NhaStore()
+/// Chưa đăng nhập: màn hình chào, nối máy chủ, đăng nhập.
+struct NhaGate: View {
+    @ObservedObject var store: NhaStore
+    var pairWaiting: Bool
+    @State private var started = ProcessInfo.processInfo.environment["NHA_PAGE"] == "login"
+    @State private var guide = false
+
+    var body: some View {
+        Group {
+            if !started && (store.phase == .address || store.phase == .login) {
+                welcome
+            } else {
+                ScrollView {
+                    VStack(spacing: 18) {
+                        NhaLogo(size: 84).foregroundColor(Nha.blue).padding(.top, 36)
+                        content
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 24)
+                }
+                .background(Nha.page.ignoresSafeArea())
+            }
+        }
+        .sheet(isPresented: $guide) { NhaGuideView() }
+    }
+
+    private var welcome: some View {
+        VStack(spacing: 14) {
+            NhaLogo(size: 104).padding(.top, 48)
+            Text("IoT Smart Home").font(.largeTitle.bold())
+            Text("Cuộc sống thông minh hơn\nbắt đầu từ đây").font(.body).multilineTextAlignment(.center)
+            Spacer()
+            Button { started = true } label: {
+                Text(store.phase == .login ? "Đăng nhập" : "Bắt đầu").font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(Nha.button, in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.9), lineWidth: 1.5))
+            }
+            Button { guide = true } label: {
+                Text("Xem hướng dẫn").font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(Color.white.opacity(0.2), in: Capsule())
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(.white)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Image("NhaChao").resizable().scaledToFill().ignoresSafeArea().accessibilityHidden(true))
+    }
+
+    @ViewBuilder private var content: some View {
+        if pairWaiting {
+            Label("Nối máy chủ và đăng nhập để thêm mạch ESP vừa mở.", systemImage: "cpu").foregroundColor(Nha.text).nhaCard()
+        }
+        switch store.phase {
+        case .address: NhaAddressForm(store: store) { guide = true }
+        case .setup: NhaLoginForm(store: store, setup: true)
+        case .login: NhaLoginForm(store: store, setup: false)
+        case .offline(let text):
+            Text("Không nối được").font(.title.bold()).foregroundColor(Nha.text)
+            Text(text + " Kiểm tra máy chủ đang bật. Nếu bạn đang ở ngoài, hãy dùng địa chỉ https:// thay cho địa chỉ trong nhà.")
+                .foregroundColor(Nha.dim).multilineTextAlignment(.center)
+            NhaButton("Thử lại") { await store.open() }
+            Button("Đổi địa chỉ máy chủ") { store.changeAddress() }.frame(minHeight: 44)
+        case .loading, .ready: ProgressView("Đang nối máy chủ nhà…").padding(.top, 40)
+        }
+    }
+}
+
+struct NhaAddressForm: View {
+    @ObservedObject var store: NhaStore
+    var guide: () -> Void
+    @State private var text = ""
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Nối máy chủ nhà").font(.title.bold()).foregroundColor(Nha.text)
+            Text("Nhập địa chỉ hiện trên Raspberry Pi. Địa chỉ https:// dùng được cả khi ở ngoài.")
+                .foregroundColor(Nha.dim).multilineTextAlignment(.center)
+            NhaField("https://… hoặc 192.168.1.20:8080", "network", $text, keyboard: .URL)
+            NhaErrorText(error)
+            NhaButton("Nối") {
+                do { try await store.connect(text); error = nil } catch let e { error = e.localizedDescription }
+            }
+            Button("Hướng dẫn kết nối", action: guide).frame(minHeight: 44)
+        }
+        .onAppear { text = store.addressText }
+    }
+}
+
+struct NhaLoginForm: View {
+    @ObservedObject var store: NhaStore
+    var setup: Bool
+    @State private var name = ""
+    @State private var password = ""
+    @State private var code = ""
+    @State private var askCode = false
+    @State private var error: String?
+    @State private var forgot = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text(setup ? "Tạo tài khoản chủ nhà" : "Đăng nhập").font(.title.bold()).foregroundColor(Nha.text)
+            Text(setup ? "Mã cài đặt nằm trên cửa sổ máy chủ." : "Chào mừng trở lại!").foregroundColor(Nha.dim)
+            if setup { NhaField("Mã cài đặt", "number", $code, keyboard: .numberPad) }
+            NhaField("Tên đăng nhập", "person.fill", $name, content: .username)
+            NhaField(setup ? "Mật khẩu, ít nhất 10 ký tự" : "Mật khẩu", "lock.fill", $password, secure: true, content: setup ? .newPassword : .password)
+            if askCode { NhaField("Mã 6 số", "key.fill", $code, keyboard: .numberPad, content: .oneTimeCode) }
+            if !setup {
+                HStack {
+                    Spacer()
+                    Button("Quên mật khẩu?") { forgot = true }.font(.subheadline).frame(minHeight: 44)
+                }
+            }
+            NhaErrorText(error)
+            NhaButton(setup ? "Tạo tài khoản" : "Đăng nhập") {
+                do {
+                    try await store.signIn(setup ? "setup" : "login", ["name": name, "password": password, "code": code])
+                } catch let e {
+                    if (e as? NhaError)?.needCode == true { askCode = true }
+                    error = e.localizedDescription
+                }
+            }
+            if !setup {
+                Text("Chưa có tài khoản? Nhờ chủ nhà tạo cho bạn.").font(.subheadline).foregroundColor(Nha.dim)
+            }
+            Button("Đổi địa chỉ máy chủ") { store.changeAddress() }.font(.subheadline).frame(minHeight: 44)
+        }
+        .alert("Quên mật khẩu", isPresented: $forgot) {
+            Button("Đóng", role: .cancel) {}
+        } message: { Text("Nhờ chủ nhà mở Cài đặt, Mọi người và quyền, chọn tên bạn rồi đặt lại mật khẩu.") }
+    }
+}
+
+// MARK: - Trang chủ
+
+struct NhaHomeView: View {
+    @ObservedObject var store: NhaStore
+    @Binding var tab: Int
+    var add: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var fullscreen: NhaDevice?
-    @State private var unlock: NhaDevice?
-    @State private var showAccount = false
-    @State private var showPeople = false
-    @State private var showAdd = false
+    @State private var control = ProcessInfo.processInfo.environment["NHA_PAGE"] == "control"
+
+    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
     var body: some View {
         NavigationView {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) { content }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-            }
-            .background(TechBackground())
-            .navigationTitle("Nhà")
-            .toolbar {
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    if store.phase == .ready {
-                        if store.me?.isOwner == true {
-                            Button { showAdd = true } label: { Image(systemName: "cpu") }.accessibilityLabel("Mạch ESP")
-                            Button { showPeople = true } label: { Image(systemName: "person.2.fill") }.accessibilityLabel("Mọi người và quyền")
-                        }
-                        Button { showAccount = true } label: { Image(systemName: "person.crop.circle") }.accessibilityLabel("Tài khoản")
+                VStack(alignment: .leading, spacing: 18) {
+                    NhaStatusCard(store: store)
+                    if store.serverVersion < 2 && store.me?.isOwner == true {
+                        Label("Máy chủ trên Raspberry Pi là bản cũ. Cập nhật để có thống kê, thông báo và chỉnh mức.", systemImage: "arrow.down.circle.fill")
+                            .font(.subheadline).foregroundColor(Nha.orange).nhaCard()
                     }
+                    content
+                }
+                .padding(16)
+                .background(alignment: .top) { Nha.header.frame(height: 70) }
+            }
+            .background(Nha.page.ignoresSafeArea())
+            .safeAreaInset(edge: .top, spacing: 0) { header }
+            .navigationBarHidden(true)
+            .background(NavigationLink(isActive: $control) { NhaControlView(store: store) } label: { EmptyView() }.hidden())
+        }
+        .navigationViewStyle(.stack)
+        .fullScreenCover(item: $fullscreen) { NhaFullscreen(device: $0, store: store) }
+        #if DEBUG
+        .task {
+            if ProcessInfo.processInfo.environment["NHA_PAGE"] == "camera" { fullscreen = store.devices.first { $0.kind == "camera" } }
+        }
+        #endif
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "person.crop.circle.fill").font(.system(size: 40)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Xin chào,").font(.subheadline)
+                Text(store.me?.name ?? "").font(.headline).lineLimit(1)
+            }
+            Spacer()
+            Button { tab = 2 } label: {
+                Image(systemName: "bell.fill").font(.title3).frame(width: 44, height: 44)
+                    .overlay(alignment: .topTrailing) {
+                        if store.unread > 0 {
+                            Text(store.unread > 99 ? "99+" : "\(store.unread)").font(.caption2.bold())
+                                .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
+                                .background(Color(red: 0.85, green: 0.12, blue: 0.1), in: Capsule())
+                        }
+                    }
+            }
+            .accessibilityLabel("Thông báo, \(store.unread) chưa đọc")
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Nha.button.ignoresSafeArea(edges: .top))
+    }
+
+    @ViewBuilder private var content: some View {
+        let sensors = store.devices.filter { $0.kind == "sensor" }
+        let switches = store.devices.filter { $0.canSwitch }
+        let cameras = store.devices.filter { $0.kind == "camera" }
+        if store.devices.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Chưa có thiết bị nào").font(.headline).foregroundColor(Nha.text)
+                Text(store.me?.isOwner == true ? "Liên kết mạch ESP đầu tiên. App tự nhận mạch có chức năng gì." : "Nhờ chủ nhà cấp quyền cho bạn.")
+                    .foregroundColor(Nha.dim)
+                if store.me?.isOwner == true { NhaButton("Thêm thiết bị", symbol: "plus") { add() } }
+            }
+            .nhaCard()
+        }
+        if !sensors.isEmpty {
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(sensors) { d in
+                    Button { tab = 1 } label: { NhaSensorTile(device: d) }.buttonStyle(.plain)
                 }
             }
         }
-        .navigationViewStyle(.stack)
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            #if DEBUG
-            await demoLogin()
-            #endif
-            if store.phase != .setup && store.phase != .login { await store.open() }
-            await store.poll()
+        if !switches.isEmpty {
+            HStack {
+                Text("Thiết bị của bạn").font(.title3.bold()).foregroundColor(Nha.text)
+                Spacer()
+                Button { control = true } label: {
+                    HStack(spacing: 4) { Text("Xem tất cả"); Image(systemName: "chevron.right").font(.caption.bold()) }
+                        .font(.subheadline).frame(minHeight: 44)
+                }
+            }
+            .padding(.bottom, -10)
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(switches.prefix(6)) { d in NhaSwitchTile(device: d, store: store) { control = true } }
+            }
         }
-        .alert("Nhà", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
-            Button("Đóng", role: .cancel) {}
-        } message: { Text(store.message ?? "") }
+        if !cameras.isEmpty {
+            Label("Camera an ninh", systemImage: "camera.fill").font(.title3.bold()).foregroundColor(Nha.text)
+            ForEach(cameras) { d in
+                // Khi mở toàn màn hình thì dừng hình nhỏ để đỡ tốn 4G.
+                NhaCameraCard(device: d, store: store, paused: fullscreen != nil || scenePhase != .active) { fullscreen = d }
+            }
+        }
+        if store.me?.isOwner == true && !store.devices.isEmpty {
+            Button(action: add) {
+                Label("Thêm thiết bị", systemImage: "plus").font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                    .background(Nha.soft, in: Capsule())
+            }
+        }
+    }
+}
+
+struct NhaStatusCard: View {
+    @ObservedObject var store: NhaStore
+
+    var body: some View {
+        let lost = store.devices.filter { !$0.online }.count
+        let high = store.devices.filter(\.outOfRange)
+        let good = lost == 0 && high.isEmpty
+        HStack(spacing: 14) {
+            Image(systemName: good ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                .font(.system(size: 38)).foregroundColor(good ? Nha.green : Nha.orange).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(good ? "Hệ thống hoạt động tốt" : "Cần chú ý").font(.headline).foregroundColor(Nha.text)
+                Text(good ? "Tất cả thiết bị đều bình thường" : [high.isEmpty ? "" : high.map(\.name).joined(separator: ", ") + " vượt ngưỡng",
+                                                                  lost == 0 ? "" : "\(lost) thiết bị mất kết nối"]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.subheadline).foregroundColor(Nha.dim)
+            }
+        }
+        .nhaCard()
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).fill((good ? Nha.green : Nha.orange).opacity(0.1)).allowsHitTesting(false))
+    }
+}
+
+struct NhaSensorTile: View {
+    var device: NhaDevice
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: device.icon.symbol).font(.system(size: 28)).foregroundColor(device.icon.color).frame(height: 34)
+            Text(device.online ? device.state : "--").font(.title3.bold())
+                .foregroundColor(device.outOfRange ? Nha.red : Nha.text).lineLimit(1).minimumScaleFactor(0.6)
+            Text(device.name).font(.subheadline).foregroundColor(Nha.dim).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .nhaCard(12)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct NhaSwitchTile: View {
+    var device: NhaDevice
+    @ObservedObject var store: NhaStore
+    var open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            VStack(spacing: 6) {
+                Image(systemName: device.icon.symbol).font(.system(size: 28))
+                    .foregroundColor(device.online && device.isOn ? device.icon.color : Nha.dim).frame(height: 34)
+                Text(device.name).font(.subheadline.weight(.semibold)).foregroundColor(Nha.text).lineLimit(1).minimumScaleFactor(0.8)
+                Text(device.stateText).font(.footnote).foregroundColor(device.online && device.isOn ? Nha.green : Nha.dim)
+            }
+            .frame(maxWidth: .infinity)
+            .nhaCard(12)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            // Khóa cửa thì chỉ mở trong trang điều khiển, vì cần hỏi lại.
+            if device.kind == "switch" && device.control && device.online {
+                Button { Task { await store.toggle(device) } } label: {
+                    Image(systemName: "power").font(.subheadline.bold())
+                        .foregroundColor(device.isOn ? .white : Nha.dim)
+                        .frame(width: 32, height: 32).background(device.isOn ? Nha.button : Nha.soft, in: Circle())
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel((device.isOn ? "Tắt " : "Bật ") + device.name)
+            }
+        }
+    }
+}
+
+// MARK: - Điều khiển
+
+struct NhaControlView: View {
+    @ObservedObject var store: NhaStore
+    @State private var unlock: NhaDevice?
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                ForEach(store.devices.filter { $0.canSwitch }) { d in
+                    NhaControlCard(device: d, store: store) { unlock = d }
+                }
+            }
+            .padding(16)
+        }
+        .background(Nha.page.ignoresSafeArea())
+        .safeAreaInset(edge: .top, spacing: 0) { NhaHeader(title: "Điều khiển thiết bị") }
+        .navigationBarHidden(true)
         .confirmationDialog("Mở \(unlock?.name ?? "")?", isPresented: Binding(get: { unlock != nil }, set: { if !$0 { unlock = nil } }), titleVisibility: .visible) {
             Button("Mở khóa", role: .destructive) {
                 if let d = unlock { Task { await store.toggle(d) } }
             }
             Button("Hủy", role: .cancel) {}
         }
-        .fullScreenCover(item: $fullscreen) { NhaFullscreen(device: $0, store: store) }
-        .sheet(isPresented: $showAccount) { NhaAccountView(store: store) }
-        .sheet(isPresented: $showPeople) { NhaPeopleView(store: store) }
-        .sheet(isPresented: $showAdd) { NhaEspListView(store: store) }
-        .sheet(isPresented: Binding(get: { pair != nil && store.phase == .ready }, set: { if !$0 { pair = nil } })) {
-            if let p = pair { NhaPairView(store: store, pair: p) }
+    }
+}
+
+struct NhaControlCard: View {
+    var device: NhaDevice
+    @ObservedObject var store: NhaStore
+    var askUnlock: () -> Void
+    @State private var level = 100.0
+    @State private var sliding = false
+    @State private var busy = false
+
+    private var live: Bool { device.online && device.control }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            HStack(spacing: 14) {
+                Image(systemName: device.icon.symbol).font(.system(size: 34))
+                    .foregroundColor(device.isOn && device.online ? device.icon.color : Nha.dim).frame(width: 48)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(device.name).font(.headline).foregroundColor(Nha.text)
+                    HStack(spacing: 6) {
+                        Circle().fill(device.online && device.isOn ? Nha.green : Nha.dim).frame(width: 9, height: 9)
+                        Text(device.stateText + (device.control ? "" : " · chỉ xem")).font(.subheadline)
+                            .foregroundColor(device.online && device.isOn ? Nha.green : Nha.dim)
+                    }
+                }
+                Spacer()
+                Text(device.room).font(.footnote).foregroundColor(Nha.dim)
+            }
+            if device.kind == "lock" {
+                NhaButton(device.isOn ? "Mở khóa" : "Khóa cửa", symbol: device.isOn ? "lock.open.fill" : "lock.fill") {
+                    if device.isOn { askUnlock() } else { await store.toggle(device) }
+                }
+            } else {
+                Button {
+                    busy = true
+                    Task { await store.toggle(device); busy = false }
+                } label: {
+                    ZStack {
+                        Circle().fill(device.isOn ? Nha.button : Nha.soft)
+                        if busy { ProgressView().tint(device.isOn ? .white : Nha.dim) }
+                        else { Image(systemName: "power").font(.system(size: 34, weight: .semibold)).foregroundColor(device.isOn ? .white : Nha.dim) }
+                    }
+                    .frame(width: 84, height: 84)
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .accessibilityLabel((device.isOn ? "Tắt " : "Bật ") + device.name)
+                if let now = device.level { adjust(now) }
+            }
         }
-        .onChange(of: store.phase) { p in
-            if p != .ready { fullscreen = nil; showAccount = false; showPeople = false; showAdd = false }
-        }
+        .nhaCard()
+        .disabled(!live)
+        .opacity(live ? 1 : 0.6)
     }
 
-    @ViewBuilder private var content: some View {
-        if pair != nil && store.phase != .ready {
-            Label("Nối máy chủ và đăng nhập để thêm mạch ESP vừa mở.", systemImage: "cpu").nhaCard()
-        }
-        switch store.phase {
-        case .address: NhaAddressCard(store: store)
-        case .loading: ProgressView("Đang nối máy chủ nhà…").frame(maxWidth: .infinity).padding(.top, 80)
-        case .setup: NhaLoginCard(store: store, setup: true)
-        case .login: NhaLoginCard(store: store, setup: false)
-        case .offline(let text):
-            VStack(alignment: .leading, spacing: 12) {
-                Label("Không nối được", systemImage: "wifi.exclamationmark").font(.headline)
-                Text(text + " Kiểm tra máy chủ đang bật và iPhone dùng cùng WiFi.").foregroundColor(.secondary)
-                NhaButton("Thử lại") { await store.open() }
-                Button("Đổi địa chỉ máy chủ") { store.changeAddress() }.frame(minHeight: 44)
-            }
-            .nhaCard()
-        case .ready: home
-        }
-    }
-
-    @ViewBuilder private var home: some View {
-        let cameras = store.devices.filter { $0.kind == "camera" }
-        let others = store.devices.filter { $0.kind != "camera" }
-        if store.devices.isEmpty && store.me?.isOwner == true {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Chưa có thiết bị nào").font(.headline)
-                Text("Thêm mạch ESP đầu tiên bằng khóa của mạch.").foregroundColor(.secondary)
-                NhaButton("Thêm mạch ESP") { showAdd = true }
-            }
-            .nhaCard()
-        } else if store.devices.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Chưa có thiết bị nào").font(.headline)
-                Text("Nhờ chủ nhà cấp quyền cho bạn.").foregroundColor(.secondary)
-            }
-            .nhaCard()
-        }
-        ForEach(cameras) { d in
-            // Khi mở toàn màn hình thì dừng hình nhỏ để đỡ tốn 4G.
-            NhaCameraCard(device: d, store: store, paused: fullscreen != nil || scenePhase != .active) { fullscreen = d }
-        }
-        if !others.isEmpty {
-            VStack(spacing: 0) {
-                ForEach(others) { d in
-                    row(d)
-                    if d.id != others.last?.id { Divider().background(Tech.line.opacity(0.3)) }
+    @ViewBuilder private func adjust(_ now: Int) -> some View {
+        if let n = device.steps, n > 1 {
+            let current = device.isOn ? max(1, Int((Double(now * n) / 100).rounded())) : 0
+            HStack(spacing: 8) {
+                ForEach(1..<(n + 1), id: \.self) { i in
+                    Button {
+                        Task { await store.setLevel(device, Int((Double(100 * i) / Double(n)).rounded())) }
+                    } label: {
+                        Text(n == 3 ? ["Thấp", "Trung bình", "Cao"][i - 1] : "\(i)")
+                            .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                            .foregroundColor(i == current ? .white : Nha.text)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(i == current ? Nha.button : Nha.soft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(i == current ? .isSelected : [])
                 }
             }
-            .padding(.horizontal, 16)
-            .glassPanel()
-        }
-    }
-
-    private func row(_ d: NhaDevice) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: d.symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundColor(d.online && (d.kind == "sensor" || d.isOn) ? Tech.cyan : .secondary)
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(d.name).font(.body.weight(.semibold))
-                Text([d.room, d.kind == "sensor" && d.online ? "" : d.stateText, d.control || d.kind == "sensor" ? "" : "chỉ xem"]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.footnote).foregroundColor(.secondary)
+        } else {
+            HStack(spacing: 12) {
+                Image(systemName: "sun.min").foregroundColor(Nha.dim).accessibilityHidden(true)
+                Slider(value: $level, in: 1...100, step: 1) { editing in
+                    sliding = editing
+                    if !editing { Task { await store.setLevel(device, Int(level)) } }
+                }
+                .tint(Nha.blue)
+                .accessibilityLabel("Mức của \(device.name)")
+                Text("\(Int(level))%").font(.subheadline.monospacedDigit()).foregroundColor(Nha.dim).frame(width: 46, alignment: .trailing)
             }
-            Spacer()
-            if d.kind == "sensor" {
-                Text(d.online ? d.state : "--").font(.title3.weight(.semibold)).foregroundColor(Tech.cyan)
-            } else if d.canSwitch {
-                Toggle(d.name, isOn: Binding(get: { d.isOn }, set: { on in
-                    if d.kind == "lock" && !on { unlock = d } else { Task { await store.toggle(d) } }
-                }))
-                .labelsHidden()
-                .tint(Tech.cyan)
-                .disabled(!d.control || !d.online)
-            }
+            .onAppear { level = Double(max(1, now)) }
+            .onChange(of: now) { v in if !sliding { level = Double(max(1, v)) } }
         }
-        .frame(minHeight: 62)
     }
-
-    #if DEBUG
-    /// Chỉ có trong bản Debug: máy ảo tự đăng nhập để chụp ảnh giao diện khi kiểm thử.
-    private func demoLogin() async {
-        let env = ProcessInfo.processInfo.environment
-        guard let url = env["NHA_URL"], store.phase == .address else { return }
-        try? await store.connect(url)
-        if store.phase == .login {
-            try? await store.signIn("login", ["name": env["NHA_USER"] ?? "", "password": env["NHA_PASS"] ?? ""])
-        }
-        if env["NHA_PAGE"] == "esp" { showAdd = true }
-        if env["NHA_PAGE"] == "people" { showPeople = true }
-        if env["NHA_PAGE"] == "camera" { fullscreen = store.devices.first { $0.kind == "camera" } }
-    }
-    #endif
 }
 
 // MARK: - Camera
@@ -176,19 +455,21 @@ struct NhaCameraCard: View {
                 NhaPicture(cam: cam).aspectRatio(4 / 3, contentMode: .fit)
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(device.name).font(.headline)
-                        Text(device.room + (device.sim ? " · giả lập" : "")).font(.footnote).foregroundColor(.secondary)
+                        Text(device.name).font(.headline).foregroundColor(Nha.text)
+                        Text(device.room + (device.sim ? " · giả lập" : "")).font(.footnote).foregroundColor(Nha.dim)
                     }
                     Spacer()
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundColor(Tech.cyan)
+                    Circle().fill(device.online ? Nha.green : Nha.dim).frame(width: 8, height: 8)
+                    Text(device.online ? "Trực tuyến" : "Mất kết nối").font(.footnote).foregroundColor(device.online ? Nha.green : Nha.dim)
                 }
                 .padding(14)
             }
+            .background(Nha.card)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-        .glassPanel()
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: Color.black.opacity(0.06), radius: 8, y: 3)
         .accessibilityLabel("Camera \(device.name), mở toàn màn hình")
         .onAppear { visible = true }
         .onDisappear { visible = false }
@@ -211,7 +492,7 @@ struct NhaPicture: View {
                     Image(systemName: "video.slash").font(.title2)
                     Text(cam.note).font(.callout).multilineTextAlignment(.center)
                 }
-                .foregroundColor(.secondary)
+                .foregroundColor(Color.white.opacity(0.75))
                 .padding()
             }
         }
@@ -270,138 +551,5 @@ struct NhaFullscreen: View {
                 .frame(width: 44, height: 44).background(Color.white.opacity(0.18), in: Circle())
         }
         .accessibilityLabel(label)
-    }
-}
-
-// MARK: - Nối và đăng nhập
-
-struct NhaAddressCard: View {
-    @ObservedObject var store: NhaStore
-    @State private var text = ""
-    @State private var error: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Nối máy chủ nhà", systemImage: "house.fill").font(.headline)
-            Text("Địa chỉ hiện trên cửa sổ máy chủ khi chạy, trên Raspberry Pi hoặc máy tính.").font(.subheadline).foregroundColor(.secondary)
-            NhaField("192.168.1.20:8080", $text, keyboard: .URL)
-            NhaErrorText(error)
-            NhaButton("Nối") {
-                do { try await store.connect(text); error = nil } catch let e { error = e.localizedDescription }
-            }
-        }
-        .nhaCard()
-        .onAppear { text = store.addressText }
-    }
-}
-
-struct NhaLoginCard: View {
-    @ObservedObject var store: NhaStore
-    var setup: Bool
-    @State private var name = ""
-    @State private var password = ""
-    @State private var code = ""
-    @State private var askCode = false
-    @State private var error: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(setup ? "Tạo tài khoản chủ nhà" : "Đăng nhập").font(.title3.bold())
-            if setup {
-                Text("Mã cài đặt nằm trên cửa sổ máy chủ.").font(.subheadline).foregroundColor(.secondary)
-                NhaField("Mã cài đặt", $code, keyboard: .numberPad)
-            }
-            NhaField("Tên đăng nhập", $name, content: .username)
-            NhaField(setup ? "Mật khẩu, ít nhất 10 ký tự" : "Mật khẩu", $password, secure: true, content: setup ? .newPassword : .password)
-            if askCode { NhaField("Mã 6 số", $code, keyboard: .numberPad, content: .oneTimeCode) }
-            NhaErrorText(error)
-            NhaButton(setup ? "Tạo tài khoản" : "Đăng nhập") {
-                do {
-                    try await store.signIn(setup ? "setup" : "login", ["name": name, "password": password, "code": code])
-                } catch let e {
-                    if (e as? NhaError)?.needCode == true { askCode = true }
-                    error = e.localizedDescription
-                }
-            }
-            Button("Đổi địa chỉ máy chủ") { store.changeAddress() }.font(.subheadline).frame(minHeight: 44)
-        }
-        .nhaCard()
-    }
-}
-
-// MARK: - Thành phần dùng chung
-
-struct NhaField: View {
-    var title: String
-    @Binding var text: String
-    var secure = false
-    var keyboard = UIKeyboardType.default
-    var content: UITextContentType?
-
-    init(_ title: String, _ text: Binding<String>, secure: Bool = false, keyboard: UIKeyboardType = .default, content: UITextContentType? = nil) {
-        self.title = title
-        _text = text
-        self.secure = secure
-        self.keyboard = keyboard
-        self.content = content
-    }
-
-    var body: some View {
-        Group {
-            if secure { SecureField(title, text: $text) } else { TextField(title, text: $text) }
-        }
-        .textContentType(content)
-        .keyboardType(keyboard)
-        .textInputAutocapitalization(.never)
-        .disableAutocorrection(true)
-        .padding(.horizontal, 12)
-        .frame(minHeight: 48)
-        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Tech.line.opacity(0.35), lineWidth: 1))
-    }
-}
-
-/// Nút chính: hiện vòng quay và khóa nút trong lúc chờ.
-struct NhaButton: View {
-    var title: String
-    var action: () async -> Void
-    @State private var busy = false
-
-    init(_ title: String, action: @escaping () async -> Void) {
-        self.title = title
-        self.action = action
-    }
-
-    var body: some View {
-        Button {
-            busy = true
-            Task { await action(); busy = false }
-        } label: {
-            ZStack {
-                Text(title).font(.headline).opacity(busy ? 0 : 1)
-                if busy { ProgressView().tint(.black) }
-            }
-            .foregroundColor(.black)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(Tech.cyan, in: RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
-        .disabled(busy)
-    }
-}
-
-struct NhaErrorText: View {
-    var text: String?
-    init(_ text: String?) { self.text = text }
-    var body: some View {
-        if let text = text {
-            Text(text).font(.subheadline.weight(.semibold)).foregroundColor(Color(red: 1, green: 0.52, blue: 0.48))
-        }
-    }
-}
-
-extension View {
-    func nhaCard() -> some View {
-        frame(maxWidth: .infinity, alignment: .leading).padding(18).glassPanel()
     }
 }

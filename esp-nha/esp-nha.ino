@@ -50,21 +50,35 @@
 #endif
 #endif
 
-#define FW_VERSION "1.0"
+#define FW_VERSION "1.1"
 
+// ====== CHỨC NĂNG CỦA MẠCH ======
+// Mạch tự báo các dòng dưới đây cho máy chủ, app tự hiện đúng nút cho từng loại. Sửa cho đúng mạch của bạn:
+//   mã, loại ("switch" hoặc "lock"), kiểu ("light" đèn, "fan" quạt, "pump" bơm, "plug" ổ cắm), tên, chân GPIO, kích mức thấp?,
+//   chỉnh mức: 0 = chỉ bật tắt, 1 = thanh trượt độ sáng, 3 = ba nấc Thấp/Trung bình/Cao.
+// Chỉ đặt chỉnh mức khi chân đó nối MOSFET hoặc mạch công suất nhận PWM. Rơ-le thì để 0.
+struct Output { const char *id, *kind, *look, *name; int pin; bool activeLow; uint8_t adjust; volatile bool on; volatile uint8_t level; };
 #if BOARD == 1
 #define TYPE "rl"
-// Sửa bảng này cho đúng mạch của bạn: mã, loại ("switch" hoặc "lock"), tên, chân GPIO, rơ-le kích mức thấp?
-struct Relay { const char *id, *kind, *name; int pin; bool activeLow; volatile bool on; };
 #if CONFIG_IDF_TARGET_ESP32
-Relay relays[] = {{"r1", "switch", "Công tắc 1", 26, true, false}, {"r2", "switch", "Công tắc 2", 27, true, false}};
+Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 26, true, 0, false, 100}, {"r2", "switch", "", "Công tắc 2", 27, true, 0, false, 100}};
 #else
-Relay relays[] = {{"r1", "switch", "Công tắc 1", 18, true, false}, {"r2", "switch", "Công tắc 2", 19, true, false}};
+Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 18, true, 0, false, 100}, {"r2", "switch", "", "Công tắc 2", 19, true, 0, false, 100}};
 #endif
+#define HAS_OUTPUTS 1
+#include "cam_bien.h"
 #else
 #define TYPE "cam"
 #include <esp_camera.h>
 #include <esp_http_server.h>
+#if BOARD == 2
+Output outputs[] = {{"flash", "switch", "light", "Đèn flash", 4, false, 1, false, 30}};
+#define MAX_DUTY 128  // đèn flash trên mạch rất nóng, chỉ chạy tối đa nửa công suất
+#define HAS_OUTPUTS 1
+#endif
+#endif
+#ifndef MAX_DUTY
+#define MAX_DUTY 255
 #endif
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
@@ -468,15 +482,28 @@ String statusBody(bool wait) {
   d["fw"] = FW_VERSION;
   d["wait"] = wait;
   JsonArray ch = d["ch"].to<JsonArray>();
-#if BOARD == 1
-  for (auto &r : relays) {
-    JsonObject o = ch.add<JsonObject>();
-    o["id"] = r.id; o["kind"] = r.kind; o["name"] = r.name; o["state"] = r.on ? "on" : "off";
-  }
-#else
+#if BOARD != 1
   if (cameraOk) {
     JsonObject o = ch.add<JsonObject>();
     o["id"] = "cam"; o["kind"] = "camera"; o["state"] = ""; o["port"] = 81; o["path"] = "/stream";
+    o["name"] = "Camera";
+  }
+#endif
+#if HAS_OUTPUTS
+  for (auto &r : outputs) {
+    JsonObject o = ch.add<JsonObject>();
+    o["id"] = r.id; o["kind"] = r.kind; o["name"] = r.name; o["state"] = r.on ? "on" : "off";
+    if (r.look[0]) o["type"] = r.look;
+    if (r.adjust) o["level"] = r.level;
+    if (r.adjust > 1) o["steps"] = r.adjust;
+  }
+#endif
+#if BOARD == 1
+  for (Sensor *v : {&temp, &humi, &lux}) {
+    if (!v->ok) continue;
+    JsonObject o = ch.add<JsonObject>();
+    o["id"] = v->id; o["kind"] = "sensor"; o["name"] = v->name;
+    o["state"] = String(v->value, v == &lux ? 0 : 1) + " " + v->unit;
   }
 #endif
   String s;
@@ -484,10 +511,28 @@ String statusBody(bool wait) {
   return s;
 }
 
-#if BOARD == 1
-void setRelay(Relay &r, bool on) {
-  digitalWrite(r.pin, on != r.activeLow ? HIGH : LOW);
+#if HAS_OUTPUTS
+void setOutput(Output &r, bool on) {
+  if (r.adjust) {
+    uint32_t duty = on ? (uint32_t)r.level * MAX_DUTY / 100 : 0;
+    ledcWrite(r.pin, r.activeLow ? 255 - duty : duty);
+  } else {
+    digitalWrite(r.pin, on != r.activeLow ? HIGH : LOW);
+  }
   r.on = on;
+}
+
+void startOutputs() {
+  uint8_t channel = 2;  // camera dùng kênh 0 và bộ đếm giờ 0
+  for (auto &r : outputs) {
+    if (r.adjust) {
+      ledcAttachChannel(r.pin, 5000, 8, channel++);
+    } else {
+      digitalWrite(r.pin, r.activeLow ? HIGH : LOW);
+      pinMode(r.pin, OUTPUT);
+    }
+    setOutput(r, false);
+  }
 }
 #endif
 
@@ -510,10 +555,14 @@ bool syncOnce(bool wait) {
   }
   if (code != 200 || !same(sig, sign("r|" + stamp + "|" + sha256(reply))) || deserializeJson(d, reply)) return false;
   strlcpy(camToken, d["cam"] | "", sizeof camToken);
-#if BOARD == 1
-  for (auto &r : relays) {
-    JsonVariant v = d["set"][r.id];
-    if (v.is<bool>()) setRelay(r, v.as<bool>());
+#if HAS_OUTPUTS
+  for (auto &r : outputs) {
+    JsonVariant v = d["set"][r.id], l = d["lvl"][r.id];
+    if (v.is<bool>()) setOutput(r, v.as<bool>());
+    if (r.adjust && l.is<int>() && l.as<int>() >= 1 && l.as<int>() <= 100) {
+      r.level = l.as<int>();
+      setOutput(r, true);
+    }
   }
 #endif
   return true;
@@ -524,6 +573,9 @@ void syncTask(void *) {
   while (true) {
     if (WiFi.status() != WL_CONNECTED) { ok = false; delay(500); continue; }
     bool was = ok;
+#if BOARD == 1
+    readSensors();
+#endif
     ok = syncOnce(ok);  // lần đầu báo ngay, sau đó giữ kết nối để chờ lệnh
     if (ok != was) Serial.println(ok ? "Đã nối máy chủ nhà." : "Chưa nối được máy chủ (hoặc chưa thêm mạch vào app).");
     if (!ok) delay(3000);
@@ -532,8 +584,8 @@ void syncTask(void *) {
 
 void setup() {
   Serial.begin(115200);
-#if BOARD == 1
-  for (auto &r : relays) { digitalWrite(r.pin, r.activeLow ? HIGH : LOW); pinMode(r.pin, OUTPUT); setRelay(r, false); }
+#if HAS_OUTPUTS
+  startOutputs();
 #endif
   psa_crypto_init();
   prefs.begin("nha");
@@ -557,6 +609,9 @@ void setup() {
   cameraOk = startCamera();
   Serial.println(cameraOk ? "Camera sẵn sàng." : "Không mở được camera: kiểm tra cáp và nguồn 5V.");
   if (cameraOk) startStream();
+#endif
+#if BOARD == 1
+  findSensors();
 #endif
   xTaskCreate(syncTask, "sync", 10240, nullptr, 1, nullptr);
 }

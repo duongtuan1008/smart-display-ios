@@ -55,16 +55,18 @@ Mạch luôn là bên gọi, nên không cần mở cổng nào trên router.
 ```
 
 - `ch` tối đa 16 kênh, `id` gồm chữ thường, số và `_`, tối đa 16 ký tự. `kind`: `switch`, `lock` (state `on` hoặc `off`; với khóa cửa, `on` là đang khóa), `sensor` (state là chữ hiện ra), `camera`. Mạch không có gì để điều khiển thì gửi `"ch":[]`.
+- Chức năng thêm, mạch tự báo và app tự hiện đúng nút: `type` là kiểu (`light`, `fan`, `pump`, `plug`…, chữ thường, tối đa 12). Kênh `switch` chỉnh được mức thì gửi `level` 0–100 là mức đang đặt; app hiện thanh trượt. Thêm `steps` 2–5 nếu chỉ có vài nấc; app hiện nút từng nấc.
 - `wait: true`: máy chủ giữ yêu cầu tối đa 20 giây để chờ lệnh. Đặt thời gian chờ phía mạch lớn hơn 25 giây.
 - Quá 45 giây không gọi thì app hiện "Mất kết nối".
 
 Trả lời 200, kèm header `X-Nha-Sign` = hex HMAC-SHA256(key, `r|<X-Nha-Time của yêu cầu>|sha256hex(body trả lời)`):
 
 ```json
-{"time":1798000000000,"set":{"r1":true},"name":"Tủ điện","cam":"<mã xem camera>"}
+{"time":1798000000000,"set":{"r1":true},"lvl":{"r2":60},"name":"Tủ điện","cam":"<mã xem camera>"}
 ```
 
 - **Phải kiểm tra chữ ký trước khi làm theo `set`.** Sai chữ ký thì bỏ qua.
+- `lvl`: đặt mức 1–100 và bật kênh đó. Báo lại đúng số vừa nhận trong `level`.
 - Làm xong lệnh thì gọi lại ngay với `state` mới. Máy chủ chờ tối đa 6 giây rồi báo app là mạch không phản hồi, và lệnh bị hủy chứ không chạy muộn.
 - `cam`: luồng MJPEG chỉ phục vụ yêu cầu có `?t=<cam>`.
 

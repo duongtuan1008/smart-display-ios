@@ -7,6 +7,7 @@ import threading
 import time
 
 ID = re.compile(r"[a-z]{2,4}-[0-9a-f]{12}")
+TYPE = re.compile(r"[a-z]{1,12}")
 CHANNEL = re.compile(r"[a-z0-9_]{1,16}")
 PATH = re.compile(r"/[A-Za-z0-9/_.-]{0,60}")
 SKEW_MS = 120 * 1000
@@ -98,7 +99,13 @@ class EspHub:
             if c["kind"] == "camera" and not (type(port) is int and 0 < port < 65536
                                                and isinstance(path, str) and PATH.fullmatch(path)):
                 continue
-            out[cid] = {"kind": c["kind"], "state": state[:40], "name": name.strip()[:40], "port": port, "path": path}
+            # Chuc nang them do mach tu bao: loai (den, quat...), muc 0-100, so nac.
+            look, level, steps = c.get("type"), c.get("level"), c.get("steps")
+            if not (c["kind"] == "switch" and type(level) is int and 0 <= level <= 100):
+                level = None
+            out[cid] = {"kind": c["kind"], "state": state[:40], "name": name.strip()[:40], "port": port, "path": path,
+                        "look": look if isinstance(look, str) and TYPE.fullmatch(look) else "", "level": level,
+                        "steps": steps if level is not None and type(steps) is int and 2 <= steps <= 5 else None}
         return out
 
     def sync(self, eid, body, ip):
@@ -116,6 +123,10 @@ class EspHub:
                              name, c["kind"], row["room"], c["state"], eid, cid)
                 self.app.run("UPDATE devices SET state=?, kind=? WHERE esp=? AND ch=? AND (state<>? OR kind<>?)",
                              c["state"], c["kind"], eid, cid, c["state"], c["kind"])
+                self.app.run("INSERT INTO features(device_id,look,level,steps) SELECT id,?,?,? FROM devices WHERE esp=? AND ch=? "
+                             "ON CONFLICT(device_id) DO UPDATE SET look=excluded.look, level=excluded.level, steps=excluded.steps "
+                             "WHERE look IS NOT excluded.look OR level IS NOT excluded.level OR steps IS NOT excluded.steps",
+                             c["look"], c["level"], c["steps"], eid, cid)
         with self.cond:
             live = self._get(eid)
             live.seen, live.ip, live.channels = time.monotonic(), ip, channels
@@ -129,7 +140,9 @@ class EspHub:
             if commands:
                 live.want.clear()
         key = key_bytes(row["key"])
-        return {"time": now_ms(), "set": commands, "name": row["name"], "cam": camera_token(key)}
+        return {"time": now_ms(), "set": {k: v for k, v in commands.items() if type(v) is bool},
+                "lvl": {k: v for k, v in commands.items() if type(v) is int},
+                "name": row["name"], "cam": camera_token(key)}
 
     def online(self, eid, channel=None):
         with self.cond:
@@ -142,18 +155,21 @@ class EspHub:
             live = self.live.get(eid)
             return live.ip if live else None
 
-    def command(self, eid, channel, on):
-        """Gui lenh va cho mach bao da lam. Mach khong tra loi thi huy lenh, khong de lam muon."""
+    def command(self, eid, channel, want):
+        """`want`: True/False de bat tat, hoac muc 1-100. Gui lenh va cho mach bao da lam. Mach khong tra loi thi huy lenh, khong de lam muon."""
         if not self.online(eid, channel):
             return False
-        goal = "on" if on else "off"
+        def reached(c):
+            if type(want) is int:
+                return c.get("state") == "on" and c.get("level") == want
+            return c.get("state") == ("on" if want else "off")
         with self.cond:
             live = self.live[eid]
             turn = live.turn
-            live.want[channel] = on
+            live.want[channel] = want
             self.cond.notify_all()
             done = self.cond.wait_for(
-                lambda: live.turn > turn and live.channels.get(channel, {}).get("state") == goal
+                lambda: live.turn > turn and reached(live.channels.get(channel, {}))
                 and channel not in live.want, CONFIRM)
             if not done:
                 live.want.pop(channel, None)

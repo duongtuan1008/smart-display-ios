@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import camera
 import camera_gia_lap
 import esp
+import lich_su
 import sql_nha
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,6 +55,9 @@ CREATE TABLE IF NOT EXISTS grants(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
   control INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, device_id));
+CREATE TABLE IF NOT EXISTS features(
+  device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+  look TEXT NOT NULL DEFAULT '', level INTEGER, steps INTEGER, hidden INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS log(
   id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL);
 """
@@ -114,6 +118,7 @@ class App:
         self.sim_base = "http://127.0.0.1:%d" % self.sim.server_address[1]
         self.hub = camera.Hub()
         self.esp = esp.EspHub(self)
+        self.history = lich_su.History(self)
         self.sql = None
         self.setup_code = None
         if not self.one("SELECT 1 FROM users WHERE role='owner'"):
@@ -188,8 +193,14 @@ class App:
         """None = khong thay thiet bi, 0 = chi xem, 1 = xem va dieu khien."""
         if user["role"] == "owner":
             return 1
+        if self.hidden(device_id):
+            return None
         row = self.one("SELECT control FROM grants WHERE user_id=? AND device_id=?", user["id"], device_id)
         return None if row is None else row["control"]
+
+    def hidden(self, device_id):
+        """Chuc nang cua mach ma chu nha da bo khoi app."""
+        return bool(self.one("SELECT 1 FROM features WHERE device_id=? AND hidden=1", device_id))
 
     def device(self, user, device_id, control=False):
         row = self.one("SELECT * FROM devices WHERE id=?", device_id)
@@ -268,7 +279,7 @@ def public_user(user):
 
 
 def api_status(app, h, user, body):
-    out = {"setup": app.setup_code is not None, "user": public_user(user) if user else None}
+    out = {"v": 2, "setup": app.setup_code is not None, "user": public_user(user) if user else None}
     if user and user["role"] == "owner":
         # Mach ESP luon noi thang trong WiFi nha, ke ca khi app dang vao tu xa.
         ip = lan_ip()
@@ -369,29 +380,97 @@ def api_devices(app, h, user, body):
     out = []
     for d in app.all("SELECT * FROM devices ORDER BY kind<>'camera', id"):
         level = app.access(user, d["id"])
-        if level is not None:
+        if level is not None and not app.hidden(d["id"]):
             item = {k: d[k] for k in ("id", "name", "kind", "room", "state")}
             item.update(control=bool(level), sim=bool(d["sim"]), esp=bool(d["esp"]),
                         online=not d["esp"] or app.esp.online(d["esp"], d["ch"]))
+            f = app.one("SELECT * FROM features WHERE device_id=?", d["id"])
+            if f:
+                item.update(look=f["look"], level=f["level"], steps=f["steps"])
+            if d["kind"] == "sensor":
+                limit = app.one("SELECT low, high FROM limits WHERE device_id=?", d["id"])
+                item.update(low=limit and limit["low"], high=limit and limit["high"])
             out.append(item)
-    return {"devices": out}
+    seen = app.one("SELECT id FROM seen WHERE user_id=?", user["id"])
+    return {"devices": out, "unread": sum(n["id"] > (seen["id"] if seen else 0) for n in my_notices(app, user))}
+
+
+def my_notices(app, user):
+    """Thong bao cua cac thiet bi nguoi nay dang duoc thay, moi nhat truoc."""
+    return app.all("SELECT n.id, n.at, n.kind, n.text, d.room FROM notices n JOIN devices d ON d.id=n.device_id "
+                   "WHERE (?='owner' OR n.device_id IN (SELECT device_id FROM grants WHERE user_id=?)) "
+                   "AND n.device_id NOT IN (SELECT device_id FROM features WHERE hidden=1) "
+                   "ORDER BY n.id DESC LIMIT 100", user["role"], user["id"])
+
+
+def api_notices(app, h, user, body):
+    seen = app.one("SELECT id FROM seen WHERE user_id=?", user["id"])
+    return {"notices": [dict(n) for n in my_notices(app, user)], "seen": seen["id"] if seen else 0}
+
+
+def api_notices_seen(app, h, user, body):
+    last = body.get("id")
+    if type(last) is not int or not 0 <= last < 2 ** 53:
+        raise ApiError(400, "Dữ liệu gửi lên không hợp lệ.")
+    app.run("INSERT INTO seen VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET id=MAX(id, excluded.id)", user["id"], last)
+    return {}
+
+
+def api_stats(app, h, user, body, days):
+    out = []
+    for d in app.all("SELECT * FROM devices WHERE kind='sensor' AND sim=0 ORDER BY id"):
+        got = lich_su.number(d["state"])
+        if app.access(user, d["id"]) is not None and got and not app.hidden(d["id"]):
+            item = {"id": d["id"], "name": d["name"], "room": d["room"], "value": got[0], "unit": got[1],
+                    "online": app.esp.online(d["esp"], d["ch"])}
+            item.update(app.history.stats(d, days))
+            out.append(item)
+    return {"sensors": out}
+
+
+def api_limits(app, h, user, body, device_id):
+    need_owner(user)
+    d = app.device(user, device_id)
+    low, high = body.get("low"), body.get("high")
+    for v in (low, high):
+        if v is not None and (type(v) not in (int, float) or not abs(v) < 1e6):
+            raise ApiError(400, "Ngưỡng phải là một số.")
+    if d["kind"] != "sensor" or (low is not None and high is not None and low >= high):
+        raise ApiError(400, "Ngưỡng dưới phải nhỏ hơn ngưỡng trên.")
+    app.run("INSERT OR REPLACE INTO limits VALUES(?,?,?)", device_id, low, high)
+    app.history.bad.pop(device_id, None)
+    app.log(user["name"], "đổi ngưỡng cảnh báo " + d["name"])
+    return {}
 
 
 def api_device_set(app, h, user, body, device_id):
     d = app.device(user, device_id, control=True)
+    level = body.get("level")
+    if level is not None:
+        f = app.one("SELECT level FROM features WHERE device_id=?", device_id)
+        if not d["esp"] or not f or f["level"] is None or type(level) is not int or not 1 <= level <= 100:
+            raise ApiError(400, "Thiết bị này không chỉnh mức được.")
+        done = app.esp.command(d["esp"], d["ch"], level)
+        if app.sql:
+            app.sql.command(user, d, "level %d" % level, done)
+        if not done:
+            raise ApiError(503, "%s không phản hồi. Kiểm tra nguồn và WiFi của mạch." % d["name"])
+        app.log(user["name"], "chỉnh %s mức %d%% (%s)" % (d["name"], level, d["room"]))
+        return {"state": "on", "level": level}
     if d["kind"] not in ("switch", "lock") or type(body.get("on")) is not bool:
         raise ApiError(400, "Thiết bị này không bật tắt được.")
     on = body["on"]
     if d["esp"]:
         done = app.esp.command(d["esp"], d["ch"], on)
         if app.sql:
-            app.sql.command(user, d, on, done)
+            app.sql.command(user, d, "on" if on else "off", done)
         if not done:
             raise ApiError(503, "%s không phản hồi. Kiểm tra nguồn và WiFi của mạch." % d["name"])
     else:
         app.run("UPDATE devices SET state=? WHERE id=?", "on" if on else "off", device_id)
     verb = ("khóa" if on else "mở khóa") if d["kind"] == "lock" else ("bật" if on else "tắt")
     app.log(user["name"], "%s %s (%s)" % (verb, d["name"], d["room"]))
+    app.history.notice("system", device_id, "%s đã %s %s" % (user["name"], verb, d["name"]))
     return {"state": "on" if on else "off"}
 
 
@@ -424,6 +503,18 @@ def api_device_edit(app, h, user, body, device_id):
     return {}
 
 
+def api_device_show(app, h, user, body, device_id):
+    """Them hoac bo mot chuc nang cua mach trong app. Mach van bao trang thai, nen them lai luc nao cung duoc."""
+    need_owner(user)
+    d = app.device(user, device_id)
+    if not d["esp"] or type(body.get("on")) is not bool:
+        raise ApiError(400, "Chỉ thêm bớt được chức năng của mạch ESP.")
+    app.run("INSERT INTO features(device_id,hidden) VALUES(?,?) ON CONFLICT(device_id) DO UPDATE SET hidden=excluded.hidden",
+            device_id, int(not body["on"]))
+    app.log(user["name"], ("thêm chức năng " if body["on"] else "bỏ chức năng ") + d["name"])
+    return {}
+
+
 def esp_name(body):
     name = text(body, "name", "tên", 1, 24)
     if len(name.encode()) > 24:
@@ -435,9 +526,12 @@ def api_esps(app, h, user, body):
     need_owner(user)
     out = []
     for e in app.all("SELECT * FROM esps ORDER BY name"):
-        devices = [d["name"] for d in app.all("SELECT name FROM devices WHERE esp=? ORDER BY id", e["id"])]
+        rows = app.all("SELECT d.*, f.look, f.hidden FROM devices d LEFT JOIN features f ON f.device_id=d.id WHERE d.esp=? ORDER BY d.id", e["id"])
+        devices = [d["name"] for d in rows]
+        features = [{"id": d["id"], "name": d["name"], "room": d["room"], "kind": d["kind"], "look": d["look"] or "",
+                     "state": d["state"], "shown": not d["hidden"]} for d in rows]
         out.append({"id": e["id"], "name": e["name"], "room": e["room"], "fw": e["fw"], "seen": e["seen"],
-                    "online": app.esp.online(e["id"]), "ip": app.esp.ip(e["id"]), "devices": devices})
+                    "online": app.esp.online(e["id"]), "ip": app.esp.ip(e["id"]), "devices": devices, "features": features})
     return {"esps": out}
 
 
@@ -578,6 +672,11 @@ ROUTES = [
     ("POST", r"/api/devices/(\d{1,9})/set", api_device_set, True),
     ("POST", r"/api/devices/(\d{1,9})/delete", api_device_delete, True),
     ("POST", r"/api/devices/(\d{1,9})", api_device_edit, True),
+    ("POST", r"/api/devices/(\d{1,9})/show", api_device_show, True),
+    ("POST", r"/api/devices/(\d{1,9})/limits", api_limits, True),
+    ("GET", r"/api/stats/(1|7|30)", api_stats, True),
+    ("GET", r"/api/notices", api_notices, True),
+    ("POST", r"/api/notices/seen", api_notices_seen, True),
     ("POST", r"/api/cameras", api_camera_add, True),
     ("GET", r"/api/esps", api_esps, True),
     ("POST", r"/api/esps", api_esp_pair, True),
@@ -757,6 +856,7 @@ def main():
     if app.setup_code:
         print("\n  Mã cài đặt lần đầu:      %s" % app.setup_code)
     print("\n  Bấm Ctrl+C để dừng.\n", flush=True)
+    app.history.start()
     app.sql = sql_nha.open_mirror(app, os.path.join(HERE, "du_lieu", "sql.json"))
     if app.sql:
         app.sql.start()

@@ -19,7 +19,7 @@ struct NhaEspListView: View {
                         NavigationLink { NhaEspEditView(store: store, esp: e, reload: load) } label: { line(e) }
                     }
                     if loaded && esps.isEmpty { Text("Chưa ghép mạch nào.").foregroundColor(.secondary) }
-                    Button { adding = true } label: { Label("Thêm mạch ESP", systemImage: "plus") }
+                    Button { adding = true } label: { Label("Thêm thiết bị", systemImage: "plus") }
                 } header: { Text("Mạch ESP") } footer: { Text("Mỗi mạch có một khóa riêng. Gỡ mạch là khóa đó hết tác dụng.") }
                 Section("Thiết bị không qua khóa") {
                     ForEach(store.devices.filter { !$0.esp }) { d in
@@ -35,7 +35,7 @@ struct NhaEspListView: View {
             .navigationTitle("Thiết bị")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Xong") { dismiss() } } }
-            .sheet(isPresented: $adding) { NhaBleView(store: store, done: load) }
+            .sheet(isPresented: $adding) { NhaAddView(store: store, pair: nil, done: load) }
             .confirmationDialog("Xóa \(remove?.name ?? "")?", isPresented: Binding(get: { remove != nil }, set: { if !$0 { remove = nil } }), titleVisibility: .visible) {
                 Button("Xóa", role: .destructive) {
                     if let d = remove { Task { await store.send("devices/\(d.id)/delete"); try? await store.loadDevices() } }
@@ -44,7 +44,7 @@ struct NhaEspListView: View {
             }
         }
         .navigationViewStyle(.stack)
-        .preferredColorScheme(.dark)
+        .nhaScheme()
         .task {
             while !Task.isCancelled {
                 await load()
@@ -55,7 +55,7 @@ struct NhaEspListView: View {
 
     private func line(_ e: NhaEsp) -> some View {
         HStack(spacing: 12) {
-            Circle().fill(e.online ? Tech.lime : Color.gray).frame(width: 10, height: 10).accessibilityHidden(true)
+            Circle().fill(e.online ? Nha.green : Color.gray).frame(width: 10, height: 10).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(e.name).font(.headline)
                 Text([NhaEsp.typeName(e.id), e.room, status(e)].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -90,6 +90,9 @@ struct NhaEspEditView: View {
     @State private var room = ""
     @State private var error: String?
     @State private var askDelete = false
+    @State private var features: [NhaFeature]?
+
+    private struct Esps: Decodable { var esps: [NhaEsp] }
 
     var body: some View {
         Form {
@@ -104,8 +107,8 @@ struct NhaEspEditView: View {
                 info("Mã thiết bị", esp.id)
                 info("Phiên bản", esp.fw.isEmpty ? "--" : esp.fw)
                 info("Địa chỉ trong nhà", esp.ip ?? "--")
-                info("Điều khiển", esp.devices.isEmpty ? "--" : esp.devices.joined(separator: ", "))
             }
+            if let f = features ?? esp.features, !f.isEmpty { NhaFeatureSection(store: store, features: f, reload: refresh) }
             Section {
                 Button("Gỡ mạch và thu hồi khóa", role: .destructive) { askDelete = true }
             } footer: {
@@ -129,6 +132,12 @@ struct NhaEspEditView: View {
         }
     }
 
+    private func refresh() async {
+        if let r: Esps = try? await store.api?.get("esps") { features = r.esps.first { $0.id == esp.id }?.features }
+        try? await store.loadDevices()
+        await reload()
+    }
+
     private func run(_ path: String, _ body: [String: Any]) {
         Task {
             do {
@@ -137,73 +146,6 @@ struct NhaEspEditView: View {
                 await reload()
                 dismiss()
             } catch let e { error = e.localizedDescription }
-        }
-    }
-}
-
-/// Thêm mạch bằng link ghép: mở từ QR, từ trang cài đặt của mạch, hoặc dán vào.
-struct NhaPairView: View {
-    @ObservedObject var store: NhaStore
-    @State var pair: NhaPair?
-    var done: () async -> Void = {}
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var name = ""
-    @State private var room = ""
-    @State private var error: String?
-
-    var body: some View {
-        NavigationView {
-            Form {
-                if store.me?.isOwner != true {
-                    Text("Chỉ chủ nhà thêm được mạch.")
-                } else if let p = pair {
-                    Section {
-                        HStack { Text(NhaEsp.typeName(p.id)); Spacer(); Text(p.id).font(.footnote).foregroundColor(.secondary) }
-                    } footer: { Text("Chỉ thêm mạch của bạn. Nếu mã này không khớp với mạch, hãy bấm Hủy.") }
-                    Section("Đặt tên") {
-                        TextField("Tên, ví dụ Đèn sân", text: $name)
-                        TextField("Phòng", text: $room)
-                    }
-                    Section { Button("Thêm vào nhà") { add(p) }.disabled(name.isEmpty) }
-                } else {
-                    Section {
-                        TextField("smarthome://pair?id=…", text: $text)
-                            .textInputAutocapitalization(.never).disableAutocorrection(true).keyboardType(.URL)
-                        Button("Dán") { text = UIPasteboard.general.string ?? "" }
-                        Button("Tiếp tục") { read() }.disabled(text.isEmpty)
-                    } header: { Text("Link ghép của mạch") } footer: {
-                        Text("Mạch có màn hình: mở app Camera của iPhone, quét mã QR trên mạch rồi bấm mở app. Hoặc dán link ghép vào đây.")
-                    }
-                }
-                NhaErrorText(error)
-            }
-            .navigationTitle("Thêm mạch ESP")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .navigationBarLeading) { Button("Hủy") { dismiss() } } }
-        }
-        .navigationViewStyle(.stack)
-        .preferredColorScheme(.dark)
-        .onAppear { if let p = pair, name.isEmpty { name = p.name } }
-    }
-
-    private func read() {
-        guard let p = NhaPair(text) else { error = "Link không đúng. Sao chép lại toàn bộ link trên mạch."; return }
-        error = nil
-        name = p.name
-        pair = p
-    }
-
-    private func add(_ p: NhaPair) {
-        Task {
-            do {
-                _ = try await store.api?.raw("esps", ["id": p.id, "key": p.key, "name": name, "room": room])
-                try? await store.loadDevices()
-                await done()
-                dismiss()
-            } catch let e {
-                error = e.localizedDescription + ((e as? NhaError)?.status == 0 ? " Nối lại WiFi nhà rồi bấm Thêm lần nữa." : "")
-            }
         }
     }
 }

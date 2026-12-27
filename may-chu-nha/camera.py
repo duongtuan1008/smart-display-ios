@@ -30,8 +30,9 @@ class Camera:
                 threading.Thread(target=self._loop, daemon=True).start()
             while True:
                 now = time.monotonic()
-                # `!=` thay vi `>`: may chu khoi dong lai thi so thu tu dem lai tu dau
-                if self.jpeg is not None and self.seq != after and now - self.at < 3:
+                # App co the hoi truoc vai khung hinh de xem tu xa muot hon.
+                # Nho hon nhieu nghia la may chu vua khoi dong lai va dem lai tu dau.
+                if self.jpeg is not None and (self.seq > after or self.seq < after - 8) and now - self.at < 3:
                     return self.seq, self.jpeg
                 if now >= end:
                     return 0, None

@@ -26,6 +26,14 @@ struct NhaDevice: Codable, Identifiable, Equatable {
     var sim: Bool
     var esp: Bool
     var online: Bool
+    /// Kiểu do mạch tự báo: light, fan, pump…
+    var look: String?
+    /// Mức 1–100 nếu mạch chỉnh được, và số nấc nếu chỉ có vài nấc.
+    var level: Int?
+    var steps: Int?
+    /// Ngưỡng cảnh báo của cảm biến.
+    var low: Double?
+    var high: Double?
 
     var isOn: Bool { state == "on" }
     var canSwitch: Bool { kind == "switch" || kind == "lock" }
@@ -37,11 +45,40 @@ struct NhaDevice: Codable, Identifiable, Equatable {
         default: return state
         }
     }
-    var symbol: String {
+    /// "24.5 °C" -> 24.5
+    var number: Double? {
+        let head = state.split(separator: " ").first.map(String.init) ?? ""
+        return Double(head.replacingOccurrences(of: ",", with: "."))
+    }
+    var unit: String { state.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) ?? "" }
+    var outOfRange: Bool {
+        guard online, kind == "sensor", let n = number else { return false }
+        return n < (low ?? -.infinity) || n > (high ?? .infinity)
+    }
+    var icon: NhaIcon { NhaIcon(kind: kind, look: look ?? "", name: name, unit: kind == "sensor" ? unit : "", on: isOn) }
+}
+
+/// Hình và màu theo chức năng mạch tự báo; mạch không báo kiểu thì đoán theo tên.
+struct NhaIcon {
+    var symbol: String
+    var color: Color
+
+    init(kind: String, look: String, name: String, unit: String, on: Bool = true) {
+        let n = name.lowercased()
         switch kind {
-        case "lock": return isOn ? "lock.fill" : "lock.open.fill"
-        case "sensor": return "thermometer"
-        default: return "power"
+        case "camera": (symbol, color) = ("video.fill", Nha.blue)
+        case "lock": (symbol, color) = (on ? "lock.fill" : "lock.open.fill", Nha.blue)
+        case "sensor":
+            if unit.contains("°") { (symbol, color) = ("thermometer", Nha.red) }
+            else if unit.hasPrefix("%") { (symbol, color) = ("drop.fill", Nha.blue) }
+            else if unit.lowercased().hasPrefix("lux") { (symbol, color) = ("sun.max.fill", Nha.orange) }
+            else if unit.lowercased().hasPrefix("pp") { (symbol, color) = ("cloud.fill", Nha.blue) }
+            else { (symbol, color) = ("gauge", Nha.blue) }
+        default:
+            if look == "light" || (look.isEmpty && n.contains("đèn")) { (symbol, color) = ("lightbulb.fill", Nha.orange) }
+            else if look == "fan" || (look.isEmpty && n.contains("quạt")) { (symbol, color) = ("fanblades.fill", Nha.blue) }
+            else if look == "pump" || (look.isEmpty && n.contains("bơm")) { (symbol, color) = ("drop.fill", Nha.blue) }
+            else { (symbol, color) = ("powerplug.fill", Nha.blue) }
         }
     }
 }
@@ -56,6 +93,7 @@ struct NhaEsp: Codable, Identifiable {
     var online: Bool
     var ip: String?
     var devices: [String]
+    var features: [NhaFeature]?
 
     static func typeName(_ id: String) -> String {
         switch id.split(separator: "-").first {
@@ -66,6 +104,29 @@ struct NhaEsp: Codable, Identifiable {
         case "sd": return "Smart Display"
         default: return "Mạch ESP"
         }
+    }
+}
+
+/// Một chức năng mạch tự báo khi liên kết. Chủ nhà thêm hoặc bỏ khỏi app tùy ý.
+struct NhaFeature: Codable, Identifiable, Equatable {
+    var id: Int
+    var name: String
+    var room: String
+    var kind: String
+    var look: String
+    var state: String
+    var shown: Bool
+
+    var kindName: String {
+        switch kind {
+        case "camera": return "Camera"
+        case "lock": return "Khóa cửa"
+        case "sensor": return "Cảm biến · " + state
+        default: return ["light": "Đèn", "fan": "Quạt", "pump": "Máy bơm", "plug": "Ổ cắm"][look] ?? "Công tắc"
+        }
+    }
+    var icon: NhaIcon {
+        NhaIcon(kind: kind, look: look, name: name, unit: state.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) ?? "")
     }
 }
 
@@ -173,13 +234,16 @@ final class NhaStore: ObservableObject {
     @Published var phase: Phase = .address
     @Published var me: NhaUser?
     @Published var devices: [NhaDevice] = []
+    @Published var unread = 0
+    /// Máy chủ bản 2 trở lên mới có thống kê, thông báo và chỉnh mức.
+    @Published var serverVersion = 2
     @Published var message: String?
     @Published var addressText = UserDefaults.standard.string(forKey: "home.server") ?? ""
     private(set) var api: NhaAPI?
 
-    struct Status: Decodable { var setup: Bool; var user: NhaUser?; var lan: String? }
+    struct Status: Decodable { var setup: Bool; var user: NhaUser?; var lan: String?; var v: Int? }
     struct Token: Decodable { var token: String }
-    private struct Devices: Decodable { var devices: [NhaDevice] }
+    private struct Devices: Decodable { var devices: [NhaDevice]; var unread: Int? }
 
     func open() async {
         guard let url = NhaAPI.address(addressText) else { phase = .address; return }
@@ -189,6 +253,7 @@ final class NhaStore: ObservableObject {
         do {
             let s: Status = try await api.get("status")
             me = s.user
+            serverVersion = s.v ?? 1
             if s.user != nil {
                 try await loadDevices()
                 phase = .ready
@@ -226,6 +291,7 @@ final class NhaStore: ObservableObject {
         Keychain.set(NhaAPI.tokenAccount, "")
         me = nil
         devices = []
+        unread = 0
         phase = .login
     }
 
@@ -235,6 +301,7 @@ final class NhaStore: ObservableObject {
         guard let api = api else { return }
         let d: Devices = try await api.get("devices")
         if d.devices != devices { devices = d.devices }
+        if unread != d.unread ?? 0 { unread = d.unread ?? 0 }
     }
 
     /// Cập nhật trạng thái mỗi 4 giây khi tab đang mở.
@@ -270,29 +337,59 @@ final class NhaStore: ObservableObject {
             devices[i].state = d.isOn ? "off" : "on"
         }
     }
+
+    func setLevel(_ d: NhaDevice, _ level: Int) async {
+        if await send("devices/\(d.id)/set", ["level": level]), let i = devices.firstIndex(where: { $0.id == d.id }) {
+            devices[i].state = "on"
+            devices[i].level = level
+        }
+    }
 }
 
 /// Lấy hình trực tiếp: mỗi khung hình là một yêu cầu, máy chủ kiểm tra quyền từng lần.
+/// Xem từ xa thì đường đi dài, nên hỏi trước vài khung hình cùng lúc để hình vẫn mượt.
 /// Mạng chậm thì tự giảm số hình mỗi giây, không bị trễ dồn.
 @MainActor
 final class NhaCamera: ObservableObject {
     @Published var image: UIImage?
     @Published var note = "Đang nối camera…"
     @Published var fps = 0
+    private var shown = 0
+    private var asked = 0
+    private var stopped = false
+    private var last = Date.distantPast
+    private var count = 0
+    private var mark = Date()
 
     func run(_ id: Int, _ store: NhaStore) async {
         guard let api = store.api else { return }
-        var seq = "0"
-        var count = 0
-        var mark = Date()
-        while !Task.isCancelled {
+        (shown, asked, stopped, count, mark, last) = (0, 0, false, 0, Date(), .distantPast)
+        let lanes = store.serverVersion < 2 ? 1 : api.base.scheme == "https" ? 4 : 2
+        await withTaskGroup(of: Void.self) { group in
+            for n in 0..<lanes { group.addTask { await self.lane(n, id, api, store) } }
+        }
+    }
+
+    private func lane(_ n: Int, _ id: Int, _ api: NhaAPI, _ store: NhaStore) async {
+        while !Task.isCancelled && !stopped {
+            if shown == 0 && n > 0 {   // một đường mở camera trước, các đường khác chờ
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                continue
+            }
+            let after = max(shown, asked)
+            asked = after + (shown == 0 ? 0 : 1)
             do {
-                let (data, res) = try await api.raw("cameras/\(id)/frame?after=\(seq)")
-                seq = res.value(forHTTPHeaderField: "X-Seq") ?? "0"
+                let (data, res) = try await api.raw("cameras/\(id)/frame?after=\(after)")
+                let seq = Int(res.value(forHTTPHeaderField: "X-Seq") ?? "") ?? 0
+                if seq < shown - 8 { (shown, asked) = (0, 0) }   // máy chủ vừa khởi động lại
+                guard seq > shown else {
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                    continue
+                }
                 // Giải nén ngoài luồng giao diện để cuộn vẫn mượt trên iPhone 7.
                 let decoded = await Task.detached(priority: .userInitiated) { UIImage(data: data)?.preparingForDisplay() }.value
-                guard !Task.isCancelled, let img = decoded else { continue }
-                image = img
+                guard !Task.isCancelled, seq > shown, let img = decoded else { continue }
+                (image, shown, last) = (img, seq, Date())
                 count += 1
                 let span = Date().timeIntervalSince(mark)
                 if span >= 2 {
@@ -301,13 +398,13 @@ final class NhaCamera: ObservableObject {
                     mark = Date()
                 }
             } catch {
-                guard !Task.isCancelled else { return }
-                image = nil
-                fps = 0
+                guard !Task.isCancelled, !stopped else { return }
                 let e = error as? NhaError
-                note = e?.text ?? "Mất hình."
-                if e?.status == 401 { await store.handle(error); return }
-                if e?.status == 404 { note = "Bạn không còn quyền xem camera này."; return }
+                if e?.status == 401 { stopped = true; await store.handle(error); return }
+                if e?.status == 404 { (stopped, image, note) = (true, nil, "Bạn không còn quyền xem camera này."); return }
+                if Date().timeIntervalSince(last) > 3 {   // một yêu cầu lỗi mà hình vẫn đang chạy thì bỏ qua
+                    (image, fps, shown, asked, note) = (nil, 0, 0, 0, e?.text ?? "Mất hình.")
+                }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         }

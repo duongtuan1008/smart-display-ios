@@ -262,35 +262,24 @@ extension NhaBle: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 }
 
-/// Màn hình thêm mạch qua Bluetooth.
-struct NhaBleView: View {
+/// Các bước thêm mạch qua Bluetooth, nằm trong màn hình Thêm thiết bị.
+struct NhaBleForm: View {
     @ObservedObject var store: NhaStore
-    var done: () async -> Void
-    @StateObject private var ble = NhaBle()
-    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var ble: NhaBle
+    var done: (String) -> Void
     @State private var pin = [1, 1, 1]
     @State private var name = ""
     @State private var room = ""
     @State private var ssid = ""
     @State private var other = ""
     @State private var pass = ""
-    @State private var link = false
 
     var body: some View {
-        NavigationView {
-            Form {
-                NhaErrorText(ble.error)
-                content
-            }
-            .navigationTitle("Thêm mạch ESP")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .navigationBarLeading) { Button(ble.step == .done ? "Xong" : "Hủy") { dismiss() } } }
-            .sheet(isPresented: $link) { NhaPairView(store: store, pair: nil, done: done) }
+        Form {
+            NhaErrorText(ble.error)
+            content
         }
-        .navigationViewStyle(.stack)
-        .preferredColorScheme(.dark)
         .onAppear { ble.start() }
-        .onDisappear { ble.stop() }
         .onChange(of: ble.step) { s in
             if s == .pin { pin = [1, 1, 1] }
             if s == .details, let i = ble.info, name.isEmpty { name = i.name; ssid = i.nets?.first ?? "" }
@@ -318,7 +307,6 @@ struct NhaBleView: View {
             } header: { Text("Mạch mới ở gần") } footer: {
                 Text("Cắm nguồn cho mạch. Mạch mới chớp đèn nhẹ mỗi 2 giây và chờ ghép trong 10 phút. Mạch đã dùng rồi: rút, cắm nguồn 5 lần liên tiếp để cài lại.")
             }
-            Section { Button("Mạch có mã QR hoặc link ghép") { link = true } }
         case .connecting: wait("Đang nối với mạch. Nếu mạch có màn hình, hãy bấm đồng ý trên đó…")
         case .checking: wait("Đang xác nhận mạch…")
         case .pin:
@@ -353,17 +341,13 @@ struct NhaBleView: View {
                 Button("Thêm vào nhà") {
                     Task {
                         await ble.finish(name: name, room: room, ssid: ssid.isEmpty ? other : ssid, pass: pass, store: store)
-                        if ble.step == .done { pass = ""; await done() }
+                        if ble.step == .done, let id = ble.info?.id { pass = ""; done(id) }
                     }
                 }
                 .disabled(name.isEmpty || (ble.info?.needsWifi != false && ssid.isEmpty && other.isEmpty))
             }
         case .sending(let text): wait(text)
-        case .done:
-            Section {
-                Label("Đã thêm \(name)", systemImage: "checkmark.circle.fill").font(.headline).foregroundColor(Tech.lime)
-                Text(ble.info?.needsWifi == false ? "Đồng hồ đã có trong danh sách mạch ESP." : "Mạch đang khởi động lại, khoảng 10 giây nữa sẽ hiện trong tab Nhà.")
-            }
+        case .done: wait("Đã thêm \(name)")
         }
     }
 

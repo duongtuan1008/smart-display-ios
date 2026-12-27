@@ -41,17 +41,23 @@ def run(host, token, eid, name, room, channels):
             for c in channels:
                 if c["id"] in out["set"]:
                     c["state"] = "on" if out["set"][c["id"]] else "off"
+                if c["id"] in out["lvl"]:
+                    c.update(state="on", level=out["lvl"][c["id"]])
         else:
             time.sleep(3)
 
 
 if __name__ == "__main__":
     where, who = urlparse(sys.argv[1]).netloc, sys.argv[2]
-    for args in (("rl-" + os.urandom(6).hex(), "Tủ điện", "Bếp", [
-        {"id": "bom", "kind": "switch", "name": "Máy bơm", "state": "off"},
-        {"id": "bep", "kind": "switch", "name": "Đèn bếp", "state": "on"}]),
-                 ("sen-" + os.urandom(6).hex(), "Độ ẩm vườn", "Vườn", [
-                     {"id": "am", "kind": "sensor", "name": "Độ ẩm", "state": "63 %"}])):
+    for args in (("rl-" + os.urandom(6).hex(), "Phòng khách", "Phòng khách", [
+        {"id": "den", "kind": "switch", "type": "light", "name": "Đèn phòng khách", "state": "on", "level": 70},
+        {"id": "quat", "kind": "switch", "type": "fan", "name": "Quạt phòng ngủ", "state": "off", "level": 66, "steps": 3},
+        {"id": "khoa", "kind": "lock", "name": "Khóa cửa chính", "state": "on"}]),
+                 ("sen-" + os.urandom(6).hex(), "Cảm biến", "Phòng khách", [
+                     {"id": "t", "kind": "sensor", "name": "Nhiệt độ", "state": "24.5 °C"},
+                     {"id": "h", "kind": "sensor", "name": "Độ ẩm", "state": "68 %"},
+                     {"id": "l", "kind": "sensor", "name": "Ánh sáng", "state": "850 lux"},
+                     {"id": "g", "kind": "sensor", "name": "Khí gas", "state": "12 ppm"}])):
         threading.Thread(target=run, args=(where, who) + args, daemon=True).start()
     while True:
         time.sleep(60)

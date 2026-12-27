@@ -60,6 +60,11 @@ class FakeEsp:
             status, out = self.post(self.body(wait=True))
             if status == 200 and self.obey:
                 self.state.update({k: "on" if v else "off" for k, v in out["set"].items()})
+                for c in self.channels or []:
+                    if c["id"] in out["set"]:
+                        c["state"] = "on" if out["set"][c["id"]] else "off"
+                    if c["id"] in out["lvl"]:
+                        c.update(state="on", level=out["lvl"][c["id"]])
 
     def run(self):
         self.on = True
@@ -275,6 +280,76 @@ class Test(unittest.TestCase):
         self.assertEqual(self.owner.call("/api/esps/%s/delete" % a.eid, {})[0], 200)
         self.assertEqual(new.post(new.body())[0], 401)
         self.assertEqual(self.device_ids(), {})
+
+    def test_stats_limits_and_notices(self):
+        board = FakeEsp(self.port, "sen-0123456789ab")
+        self.owner.call("/api/esps", {"id": board.eid, "key": board.text, "name": "Bếp", "room": "Bếp"})
+        def temp(value):
+            board.channels = [{"id": "t", "kind": "sensor", "name": "Nhiệt độ", "state": value}]
+            self.assertEqual(board.post(board.body())[0], 200)
+            self.app.history.last.clear()
+            self.app.history.tick()
+        temp("30 °C")
+        sensor = next(d for d in self.owner.call("/api/devices")[1]["devices"] if d["esp"])
+        path = "/api/devices/%d/limits" % sensor["id"]
+        self.assertEqual(self.owner.call(path, {"low": 40, "high": 35})[0], 400)
+        self.assertEqual(self.owner.call(path, {"high": 35})[0], 200)
+        temp("36 °C")
+        temp("37 °C")
+        got = self.owner.call("/api/stats/1")[1]["sensors"]
+        self.assertEqual([(s["name"], s["value"], s["unit"], s["low"], s["high"]) for s in got], [("Bếp", 37.0, "°C", 30.0, 37.0)])
+        notes = self.owner.call("/api/notices")[1]["notices"]
+        self.assertEqual([(n["kind"], n["text"]) for n in notes], [("alert", "Bếp vượt ngưỡng: 36 °C")])
+        self.assertEqual(self.owner.call("/api/devices")[1]["unread"], 1)
+        self.owner.call("/api/notices/seen", {"id": notes[0]["id"]})
+        self.assertEqual(self.owner.call("/api/devices")[1]["unread"], 0)
+        # nguoi chua duoc cap quyen khong thay gi
+        self.owner.call("/api/users", {"name": "vy", "password": PW, "role": "member"})
+        vy = self.client()
+        vy.call("/api/login", {"name": "vy", "password": PW})
+        self.assertEqual(vy.call("/api/notices")[1]["notices"], [])
+        self.assertEqual(vy.call("/api/stats/7")[1]["sensors"], [])
+        self.assertEqual(vy.call(path, {"high": 1})[0], 403)
+
+    def test_detected_features(self):
+        """Mach tu bao chuc nang; chu nha them bot tung chuc nang."""
+        board = FakeEsp(self.port, channels=[
+            {"id": "den", "kind": "switch", "type": "light", "name": "Đèn", "state": "off", "level": 40},
+            {"id": "quat", "kind": "switch", "type": "fan", "name": "Quạt", "state": "off", "level": 100, "steps": 3},
+            {"id": "t", "kind": "sensor", "name": "Nhiệt độ", "state": "27 °C", "level": 5, "type": "<x>"}])
+        self.owner.call("/api/esps", {"id": board.eid, "key": board.text, "name": "Phòng", "room": "Khách"})
+        board.run()
+        def mine():
+            return {d["name"]: d for d in self.owner.call("/api/devices")[1]["devices"] if d["esp"]}
+        d = mine()
+        self.assertEqual((d["Đèn"]["look"], d["Đèn"]["level"], d["Đèn"]["steps"]), ("light", 40, None))
+        self.assertEqual((d["Quạt"]["look"], d["Quạt"]["level"], d["Quạt"]["steps"]), ("fan", 100, 3))
+        self.assertEqual((d["Nhiệt độ"]["look"], d["Nhiệt độ"]["level"]), ("", None))
+        den = "/api/devices/%d" % d["Đèn"]["id"]
+        self.assertEqual(self.owner.call(den + "/set", {"level": 70})[0], 200)
+        self.assertEqual((mine()["Đèn"]["state"], mine()["Đèn"]["level"]), ("on", 70))
+        self.assertEqual(self.owner.call(den + "/set", {"level": 0})[0], 400)
+        self.assertEqual(self.owner.call("/api/devices/%d/set" % d["Nhiệt độ"]["id"], {"level": 9})[0], 400)
+
+        self.owner.call("/api/users", {"name": "vy", "password": PW, "role": "member"})
+        self.owner.call("/api/users/2/grant", {"device": d["Đèn"]["id"], "level": "control"})
+        vy = self.client()
+        vy.call("/api/login", {"name": "vy", "password": PW})
+        self.assertEqual(vy.call(den + "/show", {"on": False})[0], 403)
+        self.assertEqual(self.owner.call(den + "/show", {"on": False})[0], 200)
+        self.assertEqual(sorted(mine()), ["Nhiệt độ", "Quạt"])
+        self.assertEqual(vy.call(den + "/set", {"on": True})[0], 404)
+        shown = {f["name"]: f["shown"] for f in self.owner.call("/api/esps")[1]["esps"][0]["features"]}
+        self.assertEqual(shown, {"Đèn": False, "Quạt": True, "Nhiệt độ": True})
+        self.owner.call(den + "/show", {"on": True})
+        self.assertEqual(vy.call(den + "/set", {"on": False})[0], 200)
+        board.on = False
+
+    def test_camera_frames_ahead(self):
+        cam = self.app.hub.get(self.app.sim_base + "/cua/stream")
+        seq, _ = cam.wait_frame(0, 5)
+        self.assertGreater(cam.wait_frame(seq + 3, 5)[0], seq + 3)
+        self.assertLess(cam.wait_frame(seq + 1000, 5)[0], seq + 1000)
 
     def test_rename_and_owner_only(self):
         a = FakeEsp(self.port, "cam-0123456789ab", [{"id": "cam", "kind": "camera", "state": ""}])

@@ -67,7 +67,8 @@ class Test(unittest.TestCase):
     def test_everything(self):
         a, m = self.app, self.m
         a.run("INSERT INTO grants VALUES(2,?,0)", self.den["id"])
-        m.command({"id": 2}, self.den, True, True)
+        m.command({"id": 2}, self.den, "on", True)
+        a.history.tick()
         m.tick()
         self.assertEqual(self.q("SELECT user_id,full_name,ROLE FROM users ORDER BY 1"),
                          [(7, "Người cũ", "admin"), (8, "Chủ", "admin"), (9, "Mẹ Vy", "user")])
@@ -84,15 +85,27 @@ class Test(unittest.TestCase):
         self.q("UPDATE sensors SET min_limit=10, max_limit=30")
         for t in ("35,5 °C", "36 °C"):
             self.sync(t)
-            m.reads.clear()
+            m.tick()
+            a.history.last.clear()
+            a.history.tick()
             m.tick()
         self.assertEqual(self.q("SELECT max_limit FROM sensors"), [(30.0,)])
         self.assertEqual(self.q("SELECT r.value,severity,handler_by FROM alerts JOIN readings r USING(reading_id)"), [(35.5, "warning", None)])
 
+        # nguong dat trong app chep sang SQL
+        self.assertEqual(tuple(a.one("SELECT low,high FROM limits")), (10.0, 30.0))
+        a.run("UPDATE limits SET low=NULL, high=50")
+        m.tick()
+        self.assertEqual(self.q("SELECT min_limit,max_limit FROM sensors"), [(-1000000.0, 50.0)])
+        m.tick()
+        self.assertEqual(tuple(a.one("SELECT low,high FROM limits")), (None, 50.0))
+
         # doi quyen, doi ten, khoa nguoi
         a.run("UPDATE grants SET control=1")
         a.run("UPDATE users SET name='Vy' WHERE id=2")
+        m.command({"id": 2}, self.den, "level 60", True)
         m.tick()
+        self.assertEqual(self.q("SELECT action FROM commands ORDER BY command_id"), [("on",), ("level 60",)])
         self.assertEqual(self.q("SELECT access FROM permissions WHERE user_id=9"), [("control",)])
         self.assertEqual(self.q("SELECT full_name FROM users WHERE user_id=9"), [("Vy",)])
         a.run("UPDATE users SET disabled=1 WHERE id=2")
@@ -107,7 +120,7 @@ class Test(unittest.TestCase):
         m.tick()
         self.assertEqual(self.q("SELECT user_id,full_name FROM users WHERE user_id>8 ORDER BY 1"), [(9, "Vy"), (10, "Khách")])
         self.assertEqual(self.q("SELECT device_id,status FROM devices ORDER BY 1"), [(9, "online"), (10, "removed"), (11, "removed")])
-        self.assertEqual(len(self.q("SELECT * FROM commands")), 1)
+        self.assertEqual(len(self.q("SELECT * FROM commands")), 2)
         dump = str([self.q("SELECT * FROM " + t) for t in ("users", "devices")])
         self.assertNotIn("bi-mat", dump)
 
@@ -115,7 +128,7 @@ class Test(unittest.TestCase):
         self.m.tick()
         before = [self.q("SELECT * FROM " + t) for t in ("users", "devices", "sensors")]
         self.m.close()
-        self.m.command({"id": 1}, self.den, False, False)   # SQL dang tat: lenh cho trong hang
+        self.m.command({"id": 1}, self.den, "off", False)   # SQL dang tat: lenh cho trong hang
         self.m = sql_nha.Mirror(self.app, CONFIG)
         self.m.tick()
         self.assertEqual(before, [self.q("SELECT * FROM " + t) for t in ("users", "devices", "sensors")])

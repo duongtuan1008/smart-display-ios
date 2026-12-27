@@ -14,12 +14,11 @@ try:
 except ImportError:
     pymysql = None
 
+import lich_su
+
 EVERY = 5               # giay giua hai lan ghi
 RETRY = 20              # giay cho khi SQL loi
-READ_MIN = 30           # moi cam bien ghi toi da mot lan trong 30 giay
-READ_MAX = 300          # khong doi thi van ghi moi 5 phut
 NO_LIMIT = 1000000.0    # nguong mac dinh: coi nhu chua dat
-NUMBER = re.compile(r"\s*(-?\d+(?:[.,]\d+)?)\s*(.*)", re.S)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sqlmap(
@@ -27,6 +26,7 @@ CREATE TABLE IF NOT EXISTS sqlmap(
 CREATE TABLE IF NOT EXISTS sqlqueue(
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, device_id INTEGER NOT NULL,
   action TEXT NOT NULL, at INTEGER NOT NULL, ok INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sqllimits(device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, low REAL, high REAL);
 CREATE TRIGGER IF NOT EXISTS sql_user_gone AFTER DELETE ON users BEGIN
   UPDATE sqlmap SET kind='gone-user', local=remote WHERE kind='user' AND local=CAST(OLD.id AS TEXT); END;
 CREATE TRIGGER IF NOT EXISTS sql_device_gone AFTER DELETE ON devices BEGIN
@@ -75,16 +75,14 @@ class Mirror:
         self.app, self.config = app, config
         app.db.executescript(SCHEMA)
         self.con, self.words, self.sent = None, {}, {}
-        self.reads = {}         # cam bien -> (luc ghi, gia tri)
-        self.bad = {}           # cam bien -> dang vuot nguong
         self.error = None
 
     # --- goi tu may chu ---
-    def command(self, user, device, on, ok):
+    def command(self, user, device, action, ok):
         if device["sim"]:
             return
         self.app.run("INSERT INTO sqlqueue(user_id,device_id,action,at,ok) VALUES(?,?,?,?,?)",
-                     user["id"], device["id"], "on" if on else "off", int(time.time()), int(ok))
+                     user["id"], device["id"], action, int(time.time()), int(ok))
         self.app.run("DELETE FROM sqlqueue WHERE id <= (SELECT MAX(id) FROM sqlqueue) - 5000")
 
     def start(self):
@@ -131,6 +129,8 @@ class Mirror:
         self.words = {}
         for (table, column), values in WORDS.items():
             allow = allowed_words(self.query("SHOW CREATE TABLE `%s`" % table)[0][1], column)
+            if (table, column) == ("commands", "action"):
+                self.free_action = not allow
             for word, options in values.items():
                 pick = next((a for o in options for a in allow if a.lower() == o), None) if allow else word
                 if pick is None:
@@ -200,22 +200,32 @@ class Mirror:
                 "full_name": u["name"], "role": w["users", "role", u["role"]]}, {"created_at": when()})
         owner = next((uid[u["id"]] for u in users if u["role"] == "owner"), None)
         devices = app.all("SELECT * FROM devices WHERE sim=0 ORDER BY id")
-        did = {}
+        did, sid = {}, {}
         for d in devices:
             online = not d["esp"] or app.esp.online(d["esp"], d["ch"])
             row = {"device_name": d["name"], "chip": d["esp"] or "Camera WiFi", "area_id": self.area(d["room"]),
-                   "status": w["devices", "status", "online" if online else "offline"]}
+                   "status": w["devices", "status", "removed" if app.hidden(d["id"]) else "online" if online else "offline"]}
             if self.owner_col:
                 row[self.owner_col] = owner
             did[d["id"]] = self.put("device", d["id"], "devices", "device_id", row)
-            if d["kind"] == "sensor" and online:
-                self.reading(d, did[d["id"]])
+            got = lich_su.number(d["state"]) if d["kind"] == "sensor" else None
+            if got:
+                sid[d["id"]] = self.put("sensor", d["id"], "sensors", "sensor_id",
+                                        {"device_id": did[d["id"]], "type": d["name"], "unit": got[1]},
+                                        {"min_limit": -NO_LIMIT, "max_limit": NO_LIMIT})
+                self.limits(d["id"], sid[d["id"]])
+        self.readings(sid)
         self.permissions(users, uid, did, now)
         for q in app.all("SELECT * FROM sqlqueue ORDER BY id LIMIT 200"):
             if q["user_id"] in uid and q["device_id"] in did:
+                action = q["action"]
+                if (table_word := ("commands", "action", action)) in w:
+                    action = w[table_word]
+                elif not self.free_action:     # cot chi nhan bat/tat
+                    action = w["commands", "action", "on"]
                 self.insert("commands", "command_id", {
                     "user_id": uid[q["user_id"]], "device_id": did[q["device_id"]],
-                    "action": w["commands", "action", q["action"]], "sent_at": when(q["at"]),
+                    "action": action, "sent_at": when(q["at"]),
                     "result": w["commands", "result", "ok" if q["ok"] else "failed"]})
                 self.con.commit()
             app.run("DELETE FROM sqlqueue WHERE id=?", q["id"])
@@ -232,7 +242,7 @@ class Mirror:
         want = {}
         active = {u["id"] for u in users if not u["disabled"] and (u["expires"] is None or u["expires"] > now)}
         for g in self.app.all("SELECT * FROM grants"):
-            if g["user_id"] in active and g["device_id"] in did:
+            if g["user_id"] in active and g["device_id"] in did and not self.app.hidden(g["device_id"]):
                 want[uid[g["user_id"]], did[g["device_id"]]] = self.words["permissions", "access", "control" if g["control"] else "view"]
         if self.sent.get("permissions") == want:
             return
@@ -248,26 +258,40 @@ class Mirror:
         self.con.commit()
         self.sent["permissions"] = want
 
-    def reading(self, d, device_id):
-        m = NUMBER.match(d["state"])
-        if not m:
-            return
-        value = float(m.group(1).replace(",", "."))
-        sid = self.put("sensor", d["id"], "sensors", "sensor_id",
-                       {"device_id": device_id, "type": d["name"], "unit": m.group(2).strip()},
-                       {"min_limit": -NO_LIMIT, "max_limit": NO_LIMIT})
-        at, last = self.reads.get(sid, (None, None))
-        passed = None if at is None else time.monotonic() - at
-        if passed is not None and passed < (READ_MIN if value != last else READ_MAX):
-            return
-        rid = self.insert("readings", "reading_id", {"sensor_id": sid, "value": value, "recorded_at": when()})
-        # Nguong do chu nha sua thang trong bang sensors. Chi bao mot lan khi vua vuot nguong.
-        low, high = self.query("SELECT min_limit, max_limit FROM sensors WHERE sensor_id=%s", sid)[0]
-        bad = not low <= value <= high
-        if bad and not self.bad.get(sid):
-            self.insert("alerts", "alert_id", {"reading_id": rid, "severity": self.words["alerts", "severity", "warning"]})
-        self.con.commit()
-        self.bad[sid], self.reads[sid] = bad, (time.monotonic(), value)
+    def limits(self, local, sid):
+        """Nguong sua duoc ca trong app lan trong bang sensors: ben nao vua doi thi chep sang ben kia."""
+        def near(v, none):
+            return None if v is None or v == none else v
+        row = self.query("SELECT min_limit, max_limit FROM sensors WHERE sensor_id=%s", sid)[0]
+        there = (near(row[0], -NO_LIMIT), near(row[1], NO_LIMIT))
+        got = self.app.one("SELECT low, high FROM limits WHERE device_id=?", local)
+        here = (got["low"], got["high"]) if got else (None, None)
+        old = self.app.one("SELECT low, high FROM sqllimits WHERE device_id=?", local)
+        before = (old["low"], old["high"]) if old else (None, None)
+        if there != before:
+            self.app.run("INSERT OR REPLACE INTO limits VALUES(?,?,?)", local, *there)
+            self.app.history.bad.pop(local, None)
+            here = there
+        elif here != before:
+            self.write("UPDATE sensors SET min_limit=%s, max_limit=%s WHERE sensor_id=%s",
+                       -NO_LIMIT if here[0] is None else here[0], NO_LIMIT if here[1] is None else here[1], sid)
+            self.con.commit()
+        if here != before:
+            self.app.run("INSERT OR REPLACE INTO sqllimits VALUES(?,?,?)", local, *here)
+
+    def readings(self, sid):
+        """Chep tiep tu so do cuoi cung da ghi, nen SQL tat mot luc cung khong mat so do."""
+        last = self.remote("cursor", "readings") or 0
+        rows = self.app.all("SELECT * FROM readings WHERE id>? ORDER BY id LIMIT 500", last)
+        for r in rows:
+            if r["device_id"] in sid:
+                rid = self.insert("readings", "reading_id", {
+                    "sensor_id": sid[r["device_id"]], "value": r["value"], "recorded_at": when(r["at"])})
+                if r["alert"]:
+                    self.insert("alerts", "alert_id", {"reading_id": rid, "severity": self.words["alerts", "severity", "warning"]})
+        if rows:
+            self.con.commit()
+            self.app.run("INSERT OR REPLACE INTO sqlmap VALUES('cursor','readings',?)", rows[-1]["id"])
 
 
 def open_mirror(app, path):
@@ -286,7 +310,7 @@ def check(path):
 
     class Fake:
         db = sqlite3.connect(":memory:")
-    Fake.db.executescript("CREATE TABLE users(id INTEGER); CREATE TABLE devices(id INTEGER);")
+    Fake.db.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY); CREATE TABLE devices(id INTEGER PRIMARY KEY);")
     with open(path) as f:
         m = Mirror(Fake, json.load(f))
     try:

@@ -77,7 +77,7 @@ jobs:
           ls -la SmartWatch-ui-*.png
       - name: Chụp tab Nhà với máy chủ thật trên máy ảo
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 15
         run: |
           (cd may-chu-nha && python3 server.py --chi-may-nay > ../nha.log 2>&1 &)
           for i in $(seq 60); do curl -sf localhost:8080/ >/dev/null && break; sleep 2; done
@@ -87,13 +87,16 @@ jobs:
           curl -sf localhost:8080/api/users -H "Authorization: Bearer $TOKEN" -d "{\"name\":\"mevy\",\"password\":\"$PASS\",\"role\":\"member\"}"
           curl -sf localhost:8080/api/users -H "Authorization: Bearer $TOKEN" -d "{\"name\":\"khach\",\"password\":\"$PASS\",\"role\":\"guest\",\"hours\":24}"
           curl -sf localhost:8080/api/users/2/grant -H "Authorization: Bearer $TOKEN" -d '{"device":1,"level":"view"}'
+          for D in 1 2 3 4 5 6; do [ $D = 2 ] || curl -sf localhost:8080/api/devices/$D/delete -H "Authorization: Bearer $TOKEN" -d '{}'; done
           python3 may-chu-nha/esp_gia_lap.py http://localhost:8080 "$TOKEN" > esp.log 2>&1 &
+          sleep 15
+          python3 may-chu-nha/so_do_mau.py may-chu-nha/du_lieu/nha.db
           UDID=$(xcrun simctl list devices booted -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for l in d.values() for x in l))")
           export SIMCTL_CHILD_NHA_URL=http://localhost:8080 SIMCTL_CHILD_NHA_USER=chunha SIMCTL_CHILD_NHA_PASS=$PASS
-          for PAGE in home camera people esp; do
+          for PAGE in welcome login home dark control stats notices settings add devices camera; do
             xcrun simctl terminate "$UDID" com.smartdisplay.watch || true
             SIMCTL_CHILD_NHA_PAGE=$PAGE xcrun simctl launch "$UDID" com.smartdisplay.watch -demo
-            sleep 25
+            sleep 14
             xcrun simctl io "$UDID" screenshot SmartWatch-ui-nha-$PAGE.png
           done
           curl -sf localhost:8080/api/log -H "Authorization: Bearer $TOKEN"

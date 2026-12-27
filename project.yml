@@ -73,6 +73,7 @@ targets:
         UIBackgroundModes: [location, bluetooth-central]
         NSLocationAlwaysAndWhenInUseUsageDescription: App dùng vị trí để chỉ đường trên đồng hồ cả khi khóa màn hình.
         NSPhotoLibraryUsageDescription: App cần chọn ảnh để gửi lên đồng hồ.
+        NSCameraUsageDescription: App dùng camera để quét mã QR trên mạch ESP khi thêm thiết bị.
         CFBundleURLTypes:
           - CFBundleURLName: com.smartdisplay.watch.pair
             CFBundleURLSchemes: [smarthome]
