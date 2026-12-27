@@ -174,7 +174,7 @@ final class NhaStore: ObservableObject {
     @Published var me: NhaUser?
     @Published var devices: [NhaDevice] = []
     @Published var message: String?
-    @Published var addressText = UserDefaults.standard.string(forKey: "nha.address") ?? ""
+    @Published var addressText = UserDefaults.standard.string(forKey: "home.server") ?? ""
     private(set) var api: NhaAPI?
 
     struct Status: Decodable { var setup: Bool; var user: NhaUser? }
@@ -206,8 +206,8 @@ final class NhaStore: ObservableObject {
         // Không gửi mã phiên của máy chủ cũ sang địa chỉ mới.
         let _: Status = try await NhaAPI(base: url, token: "").get("status")
         if url.absoluteString != NhaAPI.address(addressText)?.absoluteString { Keychain.set(NhaAPI.tokenAccount, "") }
-        addressText = text
-        UserDefaults.standard.set(text, forKey: "nha.address")
+        addressText = url.absoluteString
+        UserDefaults.standard.set(url.absoluteString, forKey: "home.server")
         phase = .loading
         await open()
     }
