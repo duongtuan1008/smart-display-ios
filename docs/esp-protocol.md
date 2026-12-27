@@ -70,6 +70,11 @@ Trả lời 200, kèm header `X-Nha-Sign` = hex HMAC-SHA256(key, `r|<X-Nha-Time 
 - Làm xong lệnh thì gọi lại ngay với `state` mới. Máy chủ chờ tối đa 6 giây rồi báo app là mạch không phản hồi, và lệnh bị hủy chứ không chạy muộn.
 - `cam`: luồng MJPEG chỉ phục vụ yêu cầu có `?t=<cam>`.
 
+## Đồng hồ: khi nào được ghép
+- Mỗi tin 1 mở một phiên ghép mới, kể cả trên kết nối đang có của iPhone.
+- iPhone đã bond với đồng hồ được hỏi "Cho phép ghép?" mà không cần bấm Ghép lại trước. Điện thoại lạ phải chờ bấm Ghép lại (mở 10 phút), nếu chưa bấm thì nhận tin 15 [2].
+- Trường hợp nào cũng phải bấm Cho phép trên đồng hồ và nhập đúng mã. Sai 3 lần thì khóa tới khi bấm Ghép lại. Bấm Từ chối thì 60 giây sau mới hỏi lại.
+
 ## `POST /esp/frame`: camera ở mạng khác
 Mạch ở cùng mạng với máy chủ thì phục vụ MJPEG như trên. Ở mạng khác, máy chủ không gọi tới mạch được, nên mạch tự gửi hình lên.
 
