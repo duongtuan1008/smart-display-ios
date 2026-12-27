@@ -30,6 +30,10 @@ targets:
         NSBluetoothAlwaysUsageDescription: App dùng Bluetooth để gửi ảnh, bản đồ và lời nhắn sang đồng hồ SmartWatch.
         NSLocationWhenInUseUsageDescription: App dùng vị trí để gửi bản đồ và chỉ đường trên đồng hồ.
         NSMotionUsageDescription: App đọc số bước chân hôm nay để hiện trên mặt đồng hồ.
+        NSRemindersUsageDescription: App đọc Lời nhắc hôm nay để gửi danh sách việc cần làm sang đồng hồ.
+        NSRemindersFullAccessUsageDescription: App đọc Lời nhắc hôm nay để gửi danh sách việc cần làm sang đồng hồ.
+        NSCalendarsUsageDescription: App đọc lịch hôm nay (gồm lịch Google đã thêm vào iPhone) để nhắc việc trên đồng hồ.
+        NSCalendarsFullAccessUsageDescription: App đọc lịch hôm nay (gồm lịch Google đã thêm vào iPhone) để nhắc việc trên đồng hồ.
         UIBackgroundModes: [location, bluetooth-central]
         NSLocationAlwaysAndWhenInUseUsageDescription: App dùng vị trí để chỉ đường trên đồng hồ cả khi khóa màn hình.
         NSAppTransportSecurity:
@@ -62,6 +66,10 @@ targets:
         NSBluetoothAlwaysUsageDescription: App dùng Bluetooth để gửi ảnh, bản đồ và lời nhắn sang đồng hồ SmartWatch.
         NSLocationWhenInUseUsageDescription: App dùng vị trí để gửi bản đồ và chỉ đường trên đồng hồ.
         NSMotionUsageDescription: App đọc số bước chân hôm nay để hiện trên mặt đồng hồ.
+        NSRemindersUsageDescription: App đọc Lời nhắc hôm nay để gửi danh sách việc cần làm sang đồng hồ.
+        NSRemindersFullAccessUsageDescription: App đọc Lời nhắc hôm nay để gửi danh sách việc cần làm sang đồng hồ.
+        NSCalendarsUsageDescription: App đọc lịch hôm nay (gồm lịch Google đã thêm vào iPhone) để nhắc việc trên đồng hồ.
+        NSCalendarsFullAccessUsageDescription: App đọc lịch hôm nay (gồm lịch Google đã thêm vào iPhone) để nhắc việc trên đồng hồ.
         UIBackgroundModes: [location, bluetooth-central]
         NSLocationAlwaysAndWhenInUseUsageDescription: App dùng vị trí để chỉ đường trên đồng hồ cả khi khóa màn hình.
         NSPhotoLibraryUsageDescription: App cần chọn ảnh để gửi lên đồng hồ.

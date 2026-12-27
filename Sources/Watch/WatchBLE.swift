@@ -22,6 +22,9 @@ final class WatchBLE: NSObject, ObservableObject {
     @Published var locationRequested = false
     /// Câu hỏi nói vào mic đồng hồ, đã giải mã thành PCM 16 kHz mono, chờ gửi Gemini.
     @Published var pendingVoice: [Int16]?
+    /// Đồng hồ báo xong một việc (id, done), hoặc xin lại danh sách việc.
+    var onTaskDone: ((String, Bool) -> Void)?
+    var onNeedTasks: (() -> Void)?
     /// Đồng hồ đang thu âm.
     @Published private(set) var listening = false
 
@@ -220,6 +223,10 @@ final class WatchBLE: NSObject, ObservableObject {
             if let q = obj["q"] as? String, !q.isEmpty { pendingQuestion = q }
         case "need_loc":
             locationRequested = true
+        case "task_done":
+            if let id = obj["id"] as? String { onTaskDone?(id, obj["done"] as? Bool ?? true) }
+        case "need_tasks":
+            onNeedTasks?()
         case "voice":
             voicePackets = [:]
             listening = true

@@ -6,6 +6,12 @@ import SwiftUI
 struct WatchView: View {
     @StateObject private var ble = WatchBLE()
     @StateObject private var nav = Navigator()
+    @StateObject private var taskStore = TaskStore()
+    @State private var newTask = ""
+    @State private var newTaskTime = Date()
+    @State private var newTaskHasTime = false
+    @State private var notionToken = ""
+    @State private var notionDB = ""
     @State private var navQuery = ""
     @State private var showPicker = false
     @State private var image: UIImage?
@@ -51,6 +57,7 @@ struct WatchView: View {
                         navCard
                         photoCard
                         mapCard
+                        tasksCard
                         noteCard
                         geminiCard
                     }
@@ -96,6 +103,13 @@ struct WatchView: View {
                 mapsKey = Keychain.get(GoogleMaps.keyAccount) ?? ""
                 if mapsKey.isEmpty && !demo { provider = .apple }
                 nav.ble = ble
+                taskStore.ble = ble
+                ble.onTaskDone = { id, done in Task { await taskStore.markDone(id: id, done: done) } }
+                ble.onNeedTasks = { Task { await taskStore.sendToWatch() } }
+                notionToken = Keychain.get(TaskStore.notionTokenAccount) ?? ""
+                notionDB = UserDefaults.standard.string(forKey: TaskStore.notionDBKey) ?? ""
+                // Hỏi quyền vị trí ngay khi mở app để gửi vị trí sang đồng hồ.
+                if !demo { Task { _ = await infoLocator.current(); await taskStore.refresh(send: false) } }
                 if demo { loadDemo() }
             }
             .alert("Chỉ đường", isPresented: Binding(get: { nav.message != nil }, set: { if !$0 { nav.message = nil } })) {
@@ -115,11 +129,21 @@ struct WatchView: View {
                 Task { await askVoice(pcm) }
             }
             .onChange(of: ble.state) { st in
-                if st == .connected { Task { await sendInfo() } }
+                if st == .connected {
+                    Task {
+                        await sendInfo()
+                        await taskStore.refresh()
+                    }
+                }
             }
             // Cập nhật thời tiết, bước chân, pin trên mặt đồng hồ mỗi 15 phút.
             .onReceive(Timer.publish(every: 900, on: .main, in: .common).autoconnect()) { _ in
-                if ble.state == .connected { Task { await sendInfo() } }
+                if ble.state == .connected {
+                    Task {
+                        await sendInfo()
+                        await taskStore.refresh()
+                    }
+                }
             }
             .onChange(of: ble.locationRequested) { requested in
                 guard requested else { return }
@@ -355,6 +379,76 @@ struct WatchView: View {
         }
     }
 
+    private var tasksCard: some View {
+        Card(title: "Việc hôm nay", symbol: "checklist", tint: Tech.lime) {
+            if demo && taskStore.tasks.isEmpty {
+                taskRow(WatchTask(id: "1", sourceID: "", source: .notion, title: "Gửi báo cáo tuần", due: "09:00", done: false))
+                taskRow(WatchTask(id: "2", sourceID: "", source: .calendar, title: "Họp nhóm dự án", due: "14:30", done: false))
+                taskRow(WatchTask(id: "3", sourceID: "", source: .reminder, title: "Mua sữa", due: "", done: true))
+            } else if taskStore.tasks.isEmpty {
+                Text("Chưa có việc nào hôm nay. Thêm việc ở dưới, hoặc nối Notion trong Cài đặt. Lời nhắc và Lịch của iPhone (gồm lịch Google đã thêm vào iPhone) được lấy tự động.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+            ForEach(taskStore.tasks) { t in taskRow(t) }
+            HStack {
+                TextField("Thêm việc cần làm...", text: $newTask)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { addTask() }
+                Button { addTask() } label: { Image(systemName: "plus.circle.fill").font(.title) }
+                    .disabled(newTask.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            HStack {
+                Toggle("Giờ nhắc", isOn: $newTaskHasTime).fixedSize()
+                if newTaskHasTime {
+                    DatePicker("", selection: $newTaskTime, displayedComponents: .hourAndMinute).labelsHidden()
+                }
+                Spacer()
+            }
+            .font(.footnote)
+            HStack(spacing: 6) {
+                HUDChip(text: "Notion", symbol: "n.square", color: taskStore.useNotion && !notionToken.isEmpty ? Tech.lime : .gray)
+                HUDChip(text: "Lời nhắc", symbol: "list.bullet", color: taskStore.useReminders ? Tech.lime : .gray)
+                HUDChip(text: "Lịch", symbol: "calendar", color: taskStore.useCalendar ? Tech.lime : .gray)
+                Spacer()
+            }
+            SecondaryButton(title: taskStore.syncing ? "Đang đồng bộ..." : "Đồng bộ sang đồng hồ",
+                            symbol: "arrow.triangle.2.circlepath") {
+                Task { await taskStore.refresh() }
+            }
+            .disabled(taskStore.syncing)
+            if let m = taskStore.message { Text(m).font(.footnote).foregroundColor(.orange) }
+            Text("Đồng hồ lưu danh sách vào bộ nhớ nên vẫn còn sau khi khởi động lại, và báo nhắc khi đến giờ. Đánh dấu xong trên đồng hồ thì Notion và Lời nhắc cũng được cập nhật.")
+                .font(.footnote).foregroundColor(.secondary)
+        }
+    }
+
+    private func taskRow(_ t: WatchTask) -> some View {
+        HStack(spacing: 10) {
+            Button { Task { await taskStore.toggle(t) } } label: {
+                Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundColor(t.done ? Tech.lime : .white.opacity(0.6))
+            }
+            .buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(t.title).strikethrough(t.done).foregroundColor(t.done ? .secondary : .white)
+                Text(t.sourceName.uppercased()).font(Tech.mono(9, .bold)).foregroundColor(Tech.cyan.opacity(0.7))
+            }
+            Spacer()
+            if !t.due.isEmpty { Text(t.due).font(Tech.mono(13, .bold)).foregroundColor(Tech.cyan) }
+            if t.source == .app {
+                Button { taskStore.remove(t) } label: { Image(systemName: "trash").foregroundColor(.secondary) }
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func addTask() {
+        taskStore.add(title: newTask, due: newTaskHasTime ? newTaskTime : nil)
+        newTask = ""
+        Task { await taskStore.sendToWatch() }
+    }
+
     private var noteCard: some View {
         Card(title: "Lời nhắn", symbol: "text.bubble.fill", tint: .orange) {
             TextField("Tiêu đề", text: $noteTitle).textFieldStyle(.roundedBorder)
@@ -411,6 +505,19 @@ struct WatchView: View {
                 } header: {
                     Text("Gemini")
                 }
+                Section {
+                    SecureField("Notion integration token (secret_... / ntn_...)", text: $notionToken)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                    TextField("Link hoặc mã database việc cần làm", text: $notionDB)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                    Toggle("Lấy việc từ Notion", isOn: $taskStore.useNotion)
+                    Toggle("Lấy Lời nhắc của iPhone", isOn: $taskStore.useReminders)
+                    Toggle("Lấy Lịch của iPhone (gồm Google)", isOn: $taskStore.useCalendar)
+                } header: {
+                    Text("Việc cần làm")
+                } footer: {
+                    Text("Notion: vào notion.so/my-integrations tạo integration, chép token. Mở database việc cần làm, bấm ••• > Connections, thêm integration đó, rồi dán link database vào đây. App lấy việc chưa xong có ngày hôm nay hoặc quá hạn. Lịch Google: thêm tài khoản Google vào Cài đặt iPhone > Lịch > Tài khoản.")
+                }
             }
             .navigationTitle("Cài đặt")
             .toolbar {
@@ -419,6 +526,9 @@ struct WatchView: View {
                         Keychain.set(GoogleMaps.keyAccount, mapsKey.trimmingCharacters(in: .whitespacesAndNewlines))
                         Keychain.set(Gemini.keyAccount, geminiKey.trimmingCharacters(in: .whitespacesAndNewlines))
                         UserDefaults.standard.set(geminiModel.trimmingCharacters(in: .whitespaces), forKey: Gemini.modelKey)
+                        Keychain.set(TaskStore.notionTokenAccount, notionToken.trimmingCharacters(in: .whitespacesAndNewlines))
+                        UserDefaults.standard.set(Notion.databaseID(from: notionDB), forKey: TaskStore.notionDBKey)
+                        Task { await taskStore.refresh() }
                         if !mapsKey.isEmpty { provider = .google }
                         showSettings = false
                     }
@@ -452,9 +562,16 @@ struct WatchView: View {
         }
     }
 
+    /// Gửi vị trí, giờ, thời tiết, bước chân, pin iPhone sang đồng hồ.
     private func sendInfo() async {
-        let info = await WatchInfo.collect(location: await infoLocator.current())
-        if ble.state == .connected { _ = await ble.sendJSON(info) }
+        let loc = await infoLocator.current()
+        let info = await WatchInfo.collect(location: loc)
+        guard ble.state == .connected else { return }
+        _ = await ble.sendJSON(info)
+        if let loc {
+            _ = await ble.sendLocation(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
+                                       accuracy: loc.horizontalAccuracy)
+        }
     }
 
     /// Câu hỏi nói vào mic đồng hồ.

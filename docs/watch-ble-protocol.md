@@ -21,6 +21,16 @@ Tất cả số nhiều byte đều là little-endian.
 
 - `{"t":"info","temp":31,"cond":"Nắng","hi":34,"lo":26,"city":"Hà Nội","steps":5230,"batt":82}`: thông tin cho mặt đồng hồ, gửi khi vừa nối và mỗi 15 phút. batt là pin iPhone. Trường nào cũng có thể thiếu; đồng hồ hiện "--".
 
+  Thêm `"epoch"` (giây Unix) và `"tz"` (giây lệch so với UTC, ví dụ 25200) để đồng hồ chỉnh giờ.
+
+### Việc cần làm (Notion, Lời nhắc, Lịch iPhone, việc thêm trong app)
+- `{"t":"tasks_begin","n":N,"day":"2026-12-27"}`, sau đó N lệnh `{"t":"task","i":0,"id":"1a2b3c4d","title":"...","due":"09:00","src":"notion|reminder|calendar|app","done":false}`, rồi `{"t":"tasks_end","n":N,"day":"..."}`. Gửi khi vừa nối, mỗi 15 phút và khi danh sách đổi.
+  - Đồng hồ chỉ thay danh sách khi nhận đủ đến tasks_end, rồi lưu vào NVS để vẫn còn sau khi khởi động lại.
+  - due rỗng nghĩa là cả ngày. Đến giờ due thì đồng hồ báo nhắc: rung hoặc bíp và hiện thẻ thông báo.
+  - Tối đa 30 việc, title tối đa 150 byte.
+- Đồng hồ → điện thoại (STAT): `{"t":"task_done","id":"1a2b3c4d","done":true}` khi chạm đánh dấu xong. Điện thoại cập nhật Notion và Lời nhắc, rồi gửi lại danh sách.
+- `{"t":"need_tasks"}`: đồng hồ xin danh sách mới, ví dụ khi sang ngày mới.
+
 ### Chỉ đường (kiểu Apple Watch)
 - `{"t":"route","i":0,"n":N,"p":"...","name":"Hồ Gươm","dlat":21.02,"dlon":105.85}`: tuyến đường dạng Google encoded polyline (5 chữ số), chia thành N phần. Đồng hồ ghép p theo i rồi giải mã. Chỉ phần i=0 có name, dlat và dlon. Tuyến tối đa 400 điểm và được gửi lại khi tính lại đường.
 - `{"t":"nav","lat":..,"lon":..,"hdg":90,"spd":25,"turn":"left","dist":120,"text":"Rẽ trái vào Tràng Tiền","street":"Tràng Tiền","remain":2400,"eta":540}`: gửi khoảng mỗi giây, và gửi ngay khi đổi chỗ rẽ. Đơn vị: hdg là độ (0 = Bắc), spd là km/h, dist và remain là mét, eta là giây.

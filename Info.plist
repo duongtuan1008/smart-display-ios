@@ -27,6 +27,14 @@
 	</dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>App dùng Bluetooth để gửi ảnh, bản đồ và lời nhắn sang đồng hồ SmartWatch.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>App đọc Lời nhắc hôm nay để gửi danh sách việc cần làm sang đồng hồ.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>App đọc Lời nhắc hôm nay để gửi danh sách việc cần làm sang đồng hồ.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>App đọc lịch hôm nay (gồm lịch Google đã thêm vào iPhone) để nhắc việc trên đồng hồ.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>App đọc lịch hôm nay (gồm lịch Google đã thêm vào iPhone) để nhắc việc trên đồng hồ.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>App đọc số bước chân hôm nay để hiện trên mặt đồng hồ.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

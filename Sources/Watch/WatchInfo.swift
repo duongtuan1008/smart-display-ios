@@ -9,7 +9,9 @@ enum WatchInfo {
     private static let pedometer = CMPedometer()
 
     @MainActor static func collect(location: CLLocation?) async -> [String: Any] {
-        var info: [String: Any] = ["t": "info"]
+        // Giờ hiện tại để đồng hồ chỉnh giờ và báo nhắc việc đúng lúc.
+        var info: [String: Any] = ["t": "info", "epoch": Int(Date().timeIntervalSince1970),
+                                   "tz": TimeZone.current.secondsFromGMT()]
         UIDevice.current.isBatteryMonitoringEnabled = true
         let level = UIDevice.current.batteryLevel
         if level >= 0 { info["batt"] = Int((level * 100).rounded()) }
