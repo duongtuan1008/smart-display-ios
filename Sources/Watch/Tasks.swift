@@ -258,7 +258,7 @@ enum Notion {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static let doneWords: Set<String> = ["done", "xong", "hoàn thành", "complete", "completed", "đã xong"]
+    private static let doneWords: Set<String> = ["done", "xong", "hoàn thành", "hoàn tất", "complete", "completed", "đã xong"]
 
     /// Việc chưa xong có ngày hôm nay hoặc quá hạn; database không có cột ngày thì lấy mọi việc chưa xong.
     static func todayTasks(token: String, database: String) async throws -> [WatchTask] {
@@ -269,25 +269,29 @@ enum Notion {
         var body: [String: Any] = ["page_size": 50]
         if let dateProp {
             body["filter"] = ["property": dateProp, "date": ["on_or_before": TaskStore.dayString(Date())]]
-            body["sorts"] = [["property": dateProp, "direction": "ascending"]]
+            body["sorts"] = [["property": dateProp, "direction": "descending"]]
         }
         let res = try await request("databases/\(db)/query", token: token, method: "POST", body: body)
         let pages = res["results"] as? [[String: Any]] ?? []
         var out: [WatchTask] = []
+        let today = TaskStore.dayString(Date())
         for page in pages {
             guard let id = page["id"] as? String, let p = page["properties"] as? [String: [String: Any]] else { continue }
-            var title = "", due = "", done = false
-            for (_, v) in p {
+            var title = "", due = "", day = ""
+            // Cột checkbox hoặc status: tên cột, đã xong chưa.
+            var marks: [(name: String, type: String, done: Bool)] = []
+            for (key, v) in p {
                 switch v["type"] as? String {
                 case "title":
                     title = (v["title"] as? [[String: Any]])?.compactMap { $0["plain_text"] as? String }.joined() ?? ""
                 case "checkbox":
-                    if v["checkbox"] as? Bool == true { done = true }
+                    marks.append((key, "checkbox", v["checkbox"] as? Bool == true))
                 case "status":
                     let name = ((v["status"] as? [String: Any])?["name"] as? String ?? "").lowercased()
-                    if doneWords.contains(name) { done = true }
+                    marks.append((key, "status", doneWords.contains(name)))
                 case "date":
                     let start = (v["date"] as? [String: Any])?["start"] as? String ?? ""
+                    day = String(start.prefix(10))
                     // "2026-12-27T09:00:00.000+07:00" -> "09:00"; chỉ ngày thì để trống.
                     if start.count >= 16, let t = start.firstIndex(of: "T") {
                         due = String(start[start.index(after: t)...].prefix(5))
@@ -295,26 +299,60 @@ enum Notion {
                 default: break
                 }
             }
+            if marks.count >= 2 {
+                // Bảng theo dõi theo ngày: mỗi dòng là một ngày, mỗi cột checkbox/status là một việc,
+                // ví dụ "Học lập trình (05:30–07:00)". Chỉ lấy dòng của hôm nay.
+                guard day.isEmpty || day == today else { continue }
+                for m in marks.sorted(by: { habitTime($0.name) < habitTime($1.name) }) {
+                    let key = "\(id)|\(m.name)"
+                    out.append(WatchTask(id: WatchTask.shortID(key), sourceID: key, source: .notion,
+                                         title: habitTitle(m.name), due: habitTime(m.name) == "99:99" ? "" : habitTime(m.name),
+                                         done: m.done))
+                }
+                continue
+            }
+            let done = marks.first?.done ?? false
             guard !done, !title.isEmpty else { continue }
             out.append(WatchTask(id: WatchTask.shortID(id), sourceID: id, source: .notion, title: title, due: due, done: false))
         }
         return out
     }
 
+    /// "Học lập trình (05:30–07:00)" -> "05:30"; không có giờ thì "99:99" (xếp cuối).
+    static func habitTime(_ name: String) -> String {
+        guard let r = name.range(of: "[0-2]?[0-9][:h][0-5][0-9]", options: .regularExpression) else { return "99:99" }
+        let parts = name[r].split(whereSeparator: { $0 == ":" || $0 == "h" })
+        guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return "99:99" }
+        return String(format: "%02d:%02d", h, m)
+    }
+
+    /// Bỏ phần giờ trong ngoặc: "Học lập trình (05:30–07:00)" -> "Học lập trình".
+    static func habitTitle(_ name: String) -> String {
+        let t = name.replacingOccurrences(of: "\\s*\\([^)]*[0-9][:h][0-9][^)]*\\)", with: "", options: .regularExpression)
+        return t.trimmingCharacters(in: .whitespaces).isEmpty ? name : t.trimmingCharacters(in: .whitespaces)
+    }
+
     /// Đánh dấu xong: dùng cột checkbox, hoặc cột status (đặt "Done"/"Xong" nếu database có lựa chọn đó).
-    static func setDone(token: String, pageID: String, done: Bool) async throws {
+    static func setDone(token: String, pageID raw: String, done: Bool) async throws {
+        // "pageID|tên cột" là một việc trong bảng theo dõi theo ngày.
+        let parts = raw.split(separator: "|", maxSplits: 1).map(String.init)
+        let pageID = parts[0]
+        let only = parts.count > 1 ? parts[1] : nil
         let page = try await request("pages/\(pageID)", token: token)
-        let props = page["properties"] as? [String: [String: Any]] ?? [:]
+        var props = page["properties"] as? [String: [String: Any]] ?? [:]
+        if let only { props = props.filter { $0.key == only } }
         if let cb = props.first(where: { ($0.value["type"] as? String) == "checkbox" })?.key {
             _ = try await request("pages/\(pageID)", token: token, method: "PATCH",
                                   body: ["properties": [cb: ["checkbox": done]]])
             return
         }
-        guard done, let st = props.first(where: { ($0.value["type"] as? String) == "status" })?.key,
+        guard let st = props.first(where: { ($0.value["type"] as? String) == "status" })?.key,
               let dbID = (page["parent"] as? [String: Any])?["database_id"] as? String else { return }
         let schema = try await request("databases/\(dbID)", token: token)
         let options = (((schema["properties"] as? [String: [String: Any]])?[st]?["status"]) as? [String: Any])?["options"] as? [[String: Any]] ?? []
-        guard let name = options.compactMap({ $0["name"] as? String }).first(where: { doneWords.contains($0.lowercased()) }) else { return }
+        let names = options.compactMap { $0["name"] as? String }
+        // Xong: lựa chọn kiểu "Done/Xong/Hoàn tất"; bỏ xong: lựa chọn đầu tiên (thường là "Chưa bắt đầu").
+        guard let name = done ? names.first(where: { doneWords.contains($0.lowercased()) }) : names.first else { return }
         _ = try await request("pages/\(pageID)", token: token, method: "PATCH",
                               body: ["properties": [st: ["status": ["name": name]]]])
     }
