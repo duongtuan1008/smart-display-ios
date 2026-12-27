@@ -114,9 +114,9 @@ final class NhaBle: NSObject, ObservableObject {
         } while !rest.isEmpty
     }
 
-    private func ask(_ type: Msg, _ data: Data, expect: Msg, seconds: UInt64 = 10) async throws -> Data {
+    private func ask(_ type: Msg, _ data: Data, expect: Msg, seconds: UInt64 = 10, late: String = "Mạch không trả lời khi xác nhận mã. Đứng gần mạch hơn rồi thử lại.") async throws -> Data {
         guard link != nil, waiter == nil else { throw NhaError(text: "Mạch đã ngắt kết nối.") }
-        limit(seconds, "Mạch không trả lời. Thử lại.")
+        limit(seconds, late)
         let r: Data = try await withCheckedThrowingContinuation { c in
             waiter = (expect, c)
             send(type, data)
@@ -125,15 +125,15 @@ final class NhaBle: NSObject, ObservableObject {
         return r
     }
 
-    private func command<T: Decodable>(_ body: [String: String], seconds: UInt64) async throws -> T {
+    private func command<T: Decodable>(_ body: [String: String], seconds: UInt64, late: String) async throws -> T {
         let sealed = try session.seal(JSONSerialization.data(withJSONObject: body))
-        let reply = try await ask(.sealed, sealed, expect: .sealed, seconds: seconds)
+        let reply = try await ask(.sealed, sealed, expect: .sealed, seconds: seconds, late: late)
         return try JSONDecoder().decode(T.self, from: session.open(reply))
     }
 
     private func hello() async {
         do {
-            let pub = try await ask(.phonePub, session.publicKey, expect: .espPub, seconds: 60)
+            let pub = try await ask(.phonePub, session.publicKey, expect: .espPub, seconds: 60, late: "Mạch không trả lời lúc bắt đầu ghép. Nếu là đồng hồ: vào Cài đặt, Thiết bị, Ghép lại rồi bấm Cho phép trên đồng hồ. Mạch khác: rút, cắm lại nguồn.")
             try session.agree(pub)
             step = .pin
         } catch { fail(error) }
@@ -154,7 +154,7 @@ final class NhaBle: NSObject, ObservableObject {
             guard espNonce.count == 16, session.verify(espCommit, "e", pin: pin, nonce: espNonce) else {
                 throw NhaError(text: "Không xác nhận được mạch này. Hãy thử lại gần mạch hơn.")
             }
-            info = try await command(["c": "info"], seconds: 25)
+            info = try await command(["c": "info"], seconds: 25, late: "Mạch không trả lời khi tìm WiFi. Rút, cắm lại nguồn mạch rồi thử lại.")
             step = .details
         } catch { fail(error) }
     }
@@ -173,13 +173,13 @@ final class NhaBle: NSObject, ObservableObject {
                     guard let lan = s.lan else { step = .details; error = "Máy chủ chưa cho biết địa chỉ trong nhà. Cập nhật máy chủ rồi thử lại."; return }
                     server = lan
                 }
-                let j: Joined = try await command(["c": "wifi", "ssid": ssid, "pass": pass, "server": server], seconds: 40)
+                let j: Joined = try await command(["c": "wifi", "ssid": ssid, "pass": pass, "server": server], seconds: 40, late: "Mạch không trả lời khi đang nối WiFi. Kiểm tra nguồn 5V của mạch có đủ khỏe, để mạch gần bộ phát WiFi rồi thử lại.")
                 guard j.wifi else { step = .details; error = "Mạch không vào được WiFi. Kiểm tra mật khẩu, và chọn WiFi 2.4 GHz."; return }
                 guard j.server else { step = .details; error = "Mạch vào được WiFi nhưng không thấy máy chủ \(server)."; return }
             }
             step = .sending("Đang thêm vào nhà…")
             _ = try await api.raw("esps", ["id": i.id, "key": i.key, "name": name, "room": room])
-            let s: Saved = try await command(["c": "save"], seconds: 10)
+            let s: Saved = try await command(["c": "save"], seconds: 10, late: "Mạch không báo đã lưu cài đặt. Hãy ghép lại mạch này.")
             guard s.ok else { throw NhaError(text: "Mạch chưa lưu được cài đặt. Thử lại.") }
             step = .done
             drop(nil)

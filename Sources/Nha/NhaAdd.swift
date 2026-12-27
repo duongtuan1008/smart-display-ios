@@ -72,7 +72,8 @@ struct NhaFoundView: View {
                 Section {
                     HStack(spacing: 12) {
                         if waited < 30 { ProgressView() }
-                        Text(waited < 30 ? "Mạch đang khởi động lại và báo chức năng của nó…"
+                        Text(esp?.online == true && waited >= 5 ? "Mạch đã nối vào nhà nhưng không báo chức năng nào. Kiểm tra cáp camera hoặc cảm biến, và chọn đúng loại mạch khi nạp firmware."
+                             : waited < 30 ? "Mạch đang khởi động lại và báo chức năng của nó…"
                              : "Mạch chưa nối vào nhà. Kiểm tra nguồn và WiFi. Khi nối được, chức năng của mạch sẽ tự hiện trong Quản lý thiết bị.")
                     }
                 }
