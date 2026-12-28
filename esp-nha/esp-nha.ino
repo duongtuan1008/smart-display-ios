@@ -9,6 +9,7 @@
   Giao thức: docs/esp-protocol.md
 
   Arduino IDE: gói "esp32" của Espressif bản 3.3.13 (bản 4.0 đổi thư viện Bluetooth, chưa dùng được), thư viện "ArduinoJson" bản 7.
+  Lỗi "BLEServer has no member named disconnect": chuyển thư mục ESP32_BLE_Arduino ra khỏi Documents/Arduino/libraries, gói esp32 đã có sẵn Bluetooth.
   Công cụ > Partition Scheme: chọn "Huge APP (3MB No OTA)".
 */
 
@@ -29,9 +30,6 @@
 #include <mbedtls/base64.h>
 #if ESP_ARDUINO_VERSION_MAJOR != 3
 #error "Cài gói esp32 bản 3.3.13: Công cụ > Board > Boards Manager > esp32 > chọn 3.3.13"
-#endif
-#if __has_include(<BLEDevice.h>) && __has_include(<FreeRTOS.h>)  // chỉ thư viện cũ mới có FreeRTOS.h nằm ngoài cùng
-#error "Arduino đang dùng thư viện Bluetooth cũ. Chuyển thư mục ESP32_BLE_Arduino ra khỏi Documents/Arduino/libraries rồi build lại."
 #endif
 #include <BLEDevice.h>
 #if CONFIG_BLUEDROID_ENABLED && __has_include(<BLE2902.h>)
