@@ -320,7 +320,7 @@ struct NhaBleForm: View {
                     }
                 }
             } header: { Text("Mạch mới ở gần") } footer: {
-                Text("Cắm nguồn cho mạch. Mạch mới chớp đèn nhẹ mỗi 2 giây và chờ ghép trong 10 phút. Mạch đã dùng rồi: rút, cắm nguồn 5 lần liên tiếp để cài lại.")
+                Text("Cắm nguồn cho mạch. Mạch mới chớp đèn nhẹ mỗi 2 giây và chờ ghép trong 10 phút. Mạch đã dùng rồi: giữ nút BOOT 8 giây để cài lại, riêng ESP32-CAM thì rút, cắm nguồn 5 lần liên tiếp.")
             }
         case .connecting: wait("Đang nối với mạch. Nếu mạch có màn hình, hãy bấm đồng ý trên đó…")
         case .checking: wait("Đang xác nhận mạch…")

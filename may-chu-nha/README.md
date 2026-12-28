@@ -28,7 +28,7 @@ Trên Pi đã có cơ sở dữ liệu với các bảng `users, areas, devices,
 3. Trong app: tab **Nhà**, biểu tượng con chip, **Thêm mạch ESP**. Chọn mạch vừa thấy.
 4. Đèn nháy 3 nhóm. Nhập số lần nháy của từng nhóm, đặt tên, chọn WiFi 2.4 GHz và nhập mật khẩu.
 
-Mỗi mạch tự tạo khóa riêng ở lần bật đầu. Muốn cài lại với khóa mới: rút, cắm nguồn 5 lần liên tiếp, mỗi lần để bật khoảng 2 giây, rồi thêm lại trong app. Quyền đã cấp vẫn còn. Trong router, nên đặt IP cố định cho máy chủ.
+Mỗi mạch tự tạo khóa riêng ở lần bật đầu. Muốn cài lại với khóa mới: giữ nút BOOT 8 giây (ESP32-CAM: rút, cắm nguồn 5 lần liên tiếp, mỗi lần để bật khoảng 2 giây), rồi thêm lại trong app. Quyền đã cấp vẫn còn. Trong router, nên đặt IP cố định cho máy chủ.
 
 ## Quyền
 | Vai trò | Thấy gì |

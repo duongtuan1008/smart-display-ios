@@ -5,7 +5,7 @@
   - Ghép xong, mạch tắt hẳn Bluetooth, chỉ nối tới máy chủ nhà và ký mọi yêu cầu bằng khóa của nó.
   - Không thấy máy chủ trong WiFi (mạch ở nhà khác, hoặc máy chủ đổi địa chỉ) thì mạch gọi về qua địa chỉ https của máy chủ.
     Camera khi đó tự gửi hình lên, chỉ lúc có người xem.
-  - Cài lại từ đầu với khóa mới: rút, cắm nguồn 5 lần liên tiếp, mỗi lần để bật khoảng 2 giây.
+  - Cài lại từ đầu với khóa mới: giữ nút BOOT 8 giây. ESP32-CAM không có nút: rút, cắm nguồn 5 lần liên tiếp, mỗi lần để bật khoảng 2 giây.
   Giao thức: docs/esp-protocol.md
 
   Arduino IDE: gói "esp32" của Espressif bản 3.3.13 (bản 4.0 đổi thư viện Bluetooth, chưa dùng được), thư viện "ArduinoJson" bản 7.
@@ -65,6 +65,11 @@
 #endif
 
 #define FW_VERSION "1.7"
+#if CONFIG_IDF_TARGET_ESP32C6
+#define BOOT_PIN 9
+#else
+#define BOOT_PIN 0
+#endif
 
 // ====== CHỨC NĂNG CỦA MẠCH ======
 // Mạch tự báo các dòng dưới đây cho máy chủ, app tự hiện đúng nút cho từng loại. Sửa cho đúng mạch của bạn:
@@ -89,7 +94,7 @@ Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 18, true, 0, fals
 #define FAN 1
 #endif
 #define FAN_PIN 5
-#define BUTTON_PIN 0  // nút BOOT trên mạch: Tắt, Thấp, Trung bình, Cao
+#define BUTTON_PIN BOOT_PIN  // nút BOOT trên mạch: Tắt, Thấp, Trung bình, Cao
 #if FAN == 2
 Output outputs[] = {{"fan", "switch", "fan", "Quạt", FAN_PIN, true, 0, false, 100}};
 #else
@@ -445,6 +450,7 @@ void onMessage(uint8_t type) {
     uint8_t r[3];
     do esp_fill_random(r, 3); while (r[0] >= 255 || r[1] >= 255 || r[2] >= 255);  // chia đều cho 5
     for (int i = 0; i < 3; i++) pin[i] = '1' + r[i] % 5;
+    Serial.printf("Mã ghép: %c %c %c (nhập 3 số này vào app)\n", pin[0], pin[1], pin[2]);
     esp_fill_random(espNonce, 16);
     blinkStart = upMs();
     stage = 2;
@@ -930,15 +936,16 @@ void setup() {
 #if HAS_OUTPUTS
   startOutputs();
 #endif
-#ifdef BUTTON_PIN
-  pinMode(BUTTON_PIN, INPUT_PULLUP);
-#endif
   psa_crypto_init();
   prefs.begin("nha");
+#if BOARD == 2
   // Cắm lại nguồn 5 lần liên tiếp thì xóa hết. Không tính những lần tự khởi động lại do nguồn yếu.
   int boots = esp_reset_reason() == ESP_RST_POWERON ? prefs.getInt("boots", 0) + 1 : 0;
   if (boots >= 5) { prefs.clear(); boots = 0; Serial.println("Đã xóa cài đặt, tạo khóa mới."); }
   prefs.putInt("boots", boots);
+#else
+  pinMode(BOOT_PIN, INPUT_PULLUP);
+#endif
 
   WiFi.mode(WIFI_STA);
 #if BOARD == 2
@@ -971,8 +978,21 @@ void setup() {
 }
 
 void loop() {
+#if BOARD == 2
   static bool cleared = false;
   if (!cleared && millis() > 8000) { prefs.putInt("boots", 0); cleared = true; }
+#else
+  // Không đếm số lần bật nguồn như ESP32-CAM, vì trên S3 bấm RST cũng tính là bật nguồn.
+  static int64_t held = 0;
+  if (digitalRead(BOOT_PIN) == HIGH) held = 0;
+  else if (!held) held = upMs();
+  else if (upMs() - held > 8000) {
+    Serial.println("Đã xóa cài đặt, tạo khóa mới.");
+    prefs.clear();
+    delay(200);
+    ESP.restart();
+  }
+#endif
 #ifdef BUTTON_PIN
   buttonLoop();
 #endif

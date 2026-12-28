@@ -130,7 +130,7 @@ struct NhaGuideView: View {
                     Text("Vào Cài đặt, Mọi người và quyền. Tạo tài khoản rồi chọn từng thiết bị họ được xem hoặc điều khiển.")
                 }
                 Section("Không thấy mạch") {
-                    Text("Mạch mới chờ ghép trong 10 phút sau khi cắm nguồn. Mạch đã dùng rồi: rút, cắm nguồn 5 lần liên tiếp để cài lại.")
+                    Text("Mạch mới chờ ghép trong 10 phút sau khi cắm nguồn. Mạch đã dùng rồi: giữ nút BOOT 8 giây để cài lại, riêng ESP32-CAM thì rút, cắm nguồn 5 lần liên tiếp.")
                 }
             }
             .navigationTitle("Hướng dẫn kết nối")
