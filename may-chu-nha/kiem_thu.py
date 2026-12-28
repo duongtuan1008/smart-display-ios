@@ -273,14 +273,14 @@ class Test(unittest.TestCase):
         fan.update(state="on", level=33, by="button")
         a.post(a.body())
         a.post(a.body())            # gui lai cung trang thai: khong ghi them
-        fan.update(level=67)
+        fan.update(level=67, by="switch")
         a.post(a.body())
         del fan["by"]
         fan.update(state="off")     # nhu khi mach khoi dong lai
         a.post(a.body())
-        self.assertEqual(queue(), [(0, "level 33"), (0, "level 67"), (-1, "off")])
+        self.assertEqual(queue(), [(0, "level 33"), (-2, "level 67"), (-1, "off")])
         rows = [(r["who"], r["what"].split(" (")[0]) for r in self.app.all("SELECT * FROM log ORDER BY id")][-3:]
-        self.assertEqual(rows, [("Nút trên mạch", "bật " + name), ("Nút trên mạch", "chỉnh %s mức 67%%" % name), ("Mạch tự báo", "tắt " + name)])
+        self.assertEqual(rows, [("Nút trên mạch", "bật " + name), ("Công tắc ngoài", "chỉnh %s mức 67%%" % name), ("Mạch tự báo", "tắt " + name)])
         a.run()
         url = "/api/devices/%d/set" % self.app.one("SELECT id FROM devices WHERE ch='fan'")["id"]
         self.assertEqual(self.owner.call(url, {"level": 100})[0], 200)

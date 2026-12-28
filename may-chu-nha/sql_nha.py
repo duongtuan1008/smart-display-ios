@@ -18,8 +18,8 @@ import lich_su
 
 EVERY = 5               # giay giua hai lan ghi
 RETRY = 20              # giay cho khi SQL loi
-BUTTON, BOARD = 0, -1    # "nguoi" trong bang commands khi thiet bi doi trang thai ma khong ai bam trong app
-NOT_PEOPLE = {BUTTON: "Nút trên mạch", BOARD: "Mạch tự báo"}
+BUTTON, BOARD, SWITCH = 0, -1, -2    # "nguoi" trong bang commands khi thiet bi doi trang thai ma khong ai bam trong app
+NOT_PEOPLE = {BUTTON: "Nút trên mạch", BOARD: "Mạch tự báo", SWITCH: "Công tắc ngoài"}
 NO_LIMIT = 1000000.0    # nguong mac dinh: coi nhu chua dat
 
 SCHEMA = """

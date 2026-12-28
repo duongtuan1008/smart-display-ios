@@ -151,7 +151,7 @@ class EspHub:
             out[cid] = {"kind": c["kind"], "state": state[:40], "name": name.strip()[:40], "port": port, "path": path,
                         "push": c["kind"] == "camera" and c.get("push") is True,
                         "look": look if isinstance(look, str) and TYPE.fullmatch(look) else "", "level": level,
-                        "button": c.get("by") == "button", "steps": steps, "labels": json.dumps([x.strip() for x in labels], ensure_ascii=False) if labels else None}
+                        "by": c.get("by") if c.get("by") in ("button", "switch") else None, "steps": steps, "labels": json.dumps([x.strip() for x in labels], ensure_ascii=False) if labels else None}
         return out
 
     def _by_hand(self, d, c, given):
@@ -165,7 +165,7 @@ class EspHub:
             return
         verb = ("khóa" if on else "mở khóa") if c["kind"] == "lock" else ("bật" if on else "tắt")
         # Mach khoi dong lai cung doi trang thai, nen chi goi la nut bam khi mach bao dung nhu vay.
-        who = sql_nha.BUTTON if c["button"] else sql_nha.BOARD
+        who = {"button": sql_nha.BUTTON, "switch": sql_nha.SWITCH}.get(c["by"], sql_nha.BOARD)
         name = sql_nha.NOT_PEOPLE[who]
         what = "%s %s" % (verb, d["name"]) if flipped else "chỉnh %s mức %d%%" % (d["name"], level)
         self.app.log(name, "%s (%s)" % (what, d["room"]))

@@ -64,7 +64,7 @@
 #endif
 #endif
 
-#define FW_VERSION "1.9"
+#define FW_VERSION "1.10"
 #if CONFIG_IDF_TARGET_ESP32C6
 #define BOOT_PIN 9
 #else
@@ -83,7 +83,8 @@
 //   đang bật?, mức lúc đầu, tên từng chế độ cách nhau bằng dấu phẩy (bỏ trống thì app tự đặt tên).
 // Chỉ đặt chỉnh mức khi chân đó nối MOSFET hoặc mạch công suất nhận PWM. Rơ-le thì để 0.
 struct Output { const char *id, *kind, *look, *name; int pin; bool activeLow; uint8_t adjust; volatile bool on; volatile uint8_t level; const char *labels = nullptr;
-  volatile uint8_t presses = 0; uint8_t sent = 0, told = 0; };  // số lần bấm nút trên mạch: đã bấm, đang gửi, máy chủ đã nhận
+  volatile uint8_t presses = 0; uint8_t sent = 0, told = 0;  // số lần bấm tại chỗ: đã bấm, đang gửi, máy chủ đã nhận
+  const char *volatile by = "button"; };  // lần bấm cuối: "button" nút trên mạch, "switch" công tắc ngoài
 #if BOARD == 1
 #define TYPE "rl"
 #if CONFIG_IDF_TARGET_ESP32
@@ -100,6 +101,8 @@ Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 18, true, 0, fals
 #define FAN 1
 #endif
 #define FAN_PIN 5
+#define SWITCH_PIN 6         // công tắc ngoài: một dây vào chân này, một dây vào GND. Tuyệt đối không đưa 220V vào đây
+#include "cong_tac.h"
 #define BUTTON_PIN BOOT_PIN  // nút BOOT trên mạch: Tắt, Thấp, Trung bình, Cao
 #if FAN == 2
 Output outputs[] = {{"fan", "switch", "fan", "Quạt", FAN_PIN, true, 0, false, 100}};
@@ -659,7 +662,7 @@ String statusBody(bool wait) {
     o["id"] = r.id; o["kind"] = r.kind; o["name"] = r.name; o["state"] = r.on ? "on" : "off";
     if (r.look[0]) o["type"] = r.look;
     r.sent = r.presses;
-    if (r.sent != r.told) o["by"] = "button";
+    if (r.sent != r.told) o["by"] = (const char *)r.by;
     if (r.adjust) o["level"] = r.level;
     if (r.adjust > 1) o["steps"] = r.adjust;
     if (r.adjust > 1 && r.labels) {
@@ -729,17 +732,9 @@ void startOutputs() {
 #endif
 
 #ifdef BUTTON_PIN
-// Bấm nút để đổi mức ngay trên mạch, kể cả khi mất mạng.
-void buttonLoop() {
-  static bool down = false;
-  static int64_t since = 0;
-  bool now = digitalRead(BUTTON_PIN) == LOW;
-  if (now == down || upMs() - since < 60) return;
-  down = now;
-  since = upMs();
-  if (!down) return;
-  Output &f = outputs[0];
-  if (!f.adjust) {
+// Bấm tại chỗ: bật tắt, hoặc chuyển Tắt, Nhẹ, Vừa, Mạnh. `flip`: chỉ bật tắt, giữ nguyên chế độ đang chọn.
+void pressed(Output &f, bool flip, const char *from, const char *by) {
+  if (flip || !f.adjust) {
     setOutput(f, !f.on);
   } else if (!f.on) {
     f.level = 33;
@@ -750,9 +745,35 @@ void buttonLoop() {
     f.level = f.level > 33 ? 100 : 67;
     setOutput(f, true);
   }
+  f.by = by;
   f.presses = f.presses + 1;
-  logOutput("Nút bấm", f);
+  logOutput(from, f);
   changed = !pairing;
+}
+
+// Bấm nút để đổi mức ngay trên mạch, kể cả khi mất mạng.
+void buttonLoop() {
+  static bool down = false;
+  static int64_t since = 0;
+  bool now = digitalRead(BUTTON_PIN) == LOW;
+  if (now == down || upMs() - since < 60) return;
+  down = now;
+  since = upMs();
+  if (!down) return;
+  pressed(outputs[0], false, "Nút bấm", "button");
+}
+
+// Công tắc ngoài: nối giữa chân SWITCH_PIN và GND.
+void switchLoop() {
+  static WallSwitch sw;
+  if (!sw.ready) sw.toggle = prefs.getBool("gat", false);
+  bool hit = sw.update(digitalRead(SWITCH_PIN) == LOW, upMs());
+  if (sw.learned) {
+    sw.learned = false;
+    prefs.putBool("gat", sw.toggle);
+    Serial.println(sw.toggle ? "[Công tắc] Nhận ra công tắc gạt: mỗi lần gạt là bật hoặc tắt." : "[Công tắc] Nhận ra nút nhấn: mỗi lần nhấn là đổi chế độ.");
+  }
+  if (hit) pressed(outputs[0], sw.toggle, "Công tắc", "switch");
 }
 #endif
 
@@ -985,6 +1006,9 @@ void setup() {
 #else
   pinMode(BOOT_PIN, INPUT_PULLUP);
 #endif
+#ifdef SWITCH_PIN
+  pinMode(SWITCH_PIN, INPUT_PULLUP);
+#endif
 
   WiFi.mode(WIFI_STA);
 #if BOARD == 2
@@ -1034,7 +1058,12 @@ void loop() {
 #endif
 #ifdef BUTTON_PIN
   buttonLoop();
+  switchLoop();
 #endif
   if (pairing) pairingLoop();
+#ifdef SWITCH_PIN
+  delay(pairing ? 5 : 10);  // đọc dày để không bỏ sót cú nhấn nhanh
+#else
   delay(pairing ? 5 : 50);
+#endif
 }
