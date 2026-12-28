@@ -18,6 +18,8 @@ import lich_su
 
 EVERY = 5               # giay giua hai lan ghi
 RETRY = 20              # giay cho khi SQL loi
+BUTTON, BOARD = 0, -1    # "nguoi" trong bang commands khi thiet bi doi trang thai ma khong ai bam trong app
+NOT_PEOPLE = {BUTTON: "Nút trên mạch", BOARD: "Mạch tự báo"}
 NO_LIMIT = 1000000.0    # nguong mac dinh: coi nhu chua dat
 
 SCHEMA = """
@@ -217,6 +219,9 @@ class Mirror:
         self.readings(sid)
         self.permissions(users, uid, did, now)
         for q in app.all("SELECT * FROM sqlqueue ORDER BY id LIMIT 200"):
+            if q["user_id"] in NOT_PEOPLE and q["user_id"] not in uid:    # chi them dong nay khi can toi
+                uid[q["user_id"]] = self.put("user", q["user_id"], "users", "user_id", {
+                    "full_name": NOT_PEOPLE[q["user_id"]], "role": w["users", "role", "guest"]}, {"created_at": when()})
             if q["user_id"] in uid and q["device_id"] in did:
                 action = q["action"]
                 if (table_word := ("commands", "action", action)) in w:

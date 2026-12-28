@@ -139,6 +139,14 @@ class Test(unittest.TestCase):
         self.assertTrue(self.m.error)       # may chu van chay
         self.assertTrue(self.app.one("SELECT 1 FROM users"))
 
+    def test_button_on_board(self):
+        """Nut tren mach ghi thanh mot dong rieng trong users, khong gan nham cho chu nha."""
+        for who in (0, 0, -1):
+            self.m.command({"id": who}, self.den, "off", True)
+        self.m.tick()
+        self.assertEqual(self.q("SELECT u.full_name, u.ROLE, c.action, c.result FROM commands c JOIN users u USING(user_id) ORDER BY command_id"),
+                         [("Nút trên mạch", "guest", "off", "ok")] * 2 + [("Mạch tự báo", "guest", "off", "ok")])
+
     def test_unknown_words_rejected(self):
         self.q("ALTER TABLE devices ADD CONSTRAINT s CHECK(status IN ('xanh','online'))")
         with self.assertRaisesRegex(sql_nha.SetupError, "devices.status chỉ nhận: xanh, online"):

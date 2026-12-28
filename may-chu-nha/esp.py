@@ -7,6 +7,7 @@ import re
 import threading
 import time
 
+import sql_nha
 from camera import IDLE
 from cap_nhat import TARGET
 
@@ -54,6 +55,13 @@ def camera_token(key):
     return _mac(key, "camera")[:32]
 
 
+def reached(c, want):
+    """Kenh da dung nhu lenh `want` chua."""
+    if type(want) is int:
+        return c.get("state") == "on" and c.get("level") == want
+    return c.get("state") == ("on" if want else "off")
+
+
 class Live:
     def __init__(self, start):
         self.stamp = start      # dau thoi gian lon nhat da nhan, chong phat lai
@@ -62,6 +70,7 @@ class Live:
         self.ip = None
         self.channels = {}
         self.want = {}
+        self.given = {}         # lenh tu app da giao, cho mach bao da lam
         self.target = ""        # ten ban firmware, rong neu mach khong cap nhat tu xa duoc
         self.viewed = {}        # kenh camera tu gui hinh -> lan cuoi co nguoi xem
         self.turn = 0           # so lan mach da bao trang thai
@@ -142,12 +151,35 @@ class EspHub:
             out[cid] = {"kind": c["kind"], "state": state[:40], "name": name.strip()[:40], "port": port, "path": path,
                         "push": c["kind"] == "camera" and c.get("push") is True,
                         "look": look if isinstance(look, str) and TYPE.fullmatch(look) else "", "level": level,
-                        "steps": steps, "labels": json.dumps([x.strip() for x in labels], ensure_ascii=False) if labels else None}
+                        "button": c.get("by") == "button", "steps": steps, "labels": json.dumps([x.strip() for x in labels], ensure_ascii=False) if labels else None}
         return out
+
+    def _by_hand(self, d, c, given):
+        """Ghi lich su va SQL khi thiet bi doi trang thai ma khong phai do lenh tu app. Goi truoc khi luu trang thai moi."""
+        if c["kind"] not in ("switch", "lock") or d["kind"] != c["kind"]:
+            return
+        on, level = c["state"] == "on", c["level"]
+        flipped = d["state"] != c["state"]
+        moved = on and level is not None and d["level"] is not None and level != d["level"]
+        if not (flipped or moved) or (given is not None and reached(c, given)):
+            return
+        verb = ("khóa" if on else "mở khóa") if c["kind"] == "lock" else ("bật" if on else "tắt")
+        # Mach khoi dong lai cung doi trang thai, nen chi goi la nut bam khi mach bao dung nhu vay.
+        who = sql_nha.BUTTON if c["button"] else sql_nha.BOARD
+        name = sql_nha.NOT_PEOPLE[who]
+        what = "%s %s" % (verb, d["name"]) if flipped else "chỉnh %s mức %d%%" % (d["name"], level)
+        self.app.log(name, "%s (%s)" % (what, d["room"]))
+        if flipped and not self.app.hidden(d["id"]):
+            self.app.history.notice("system", d["id"], "%s: %s" % (name, what))
+        if self.app.sql:
+            self.app.sql.command({"id": who}, d, "level %d" % level if moved else "on" if on else "off", True)
 
     def sync(self, eid, body, ip):
         channels = self._clean(body)
         fw = body.get("fw")
+        with self.cond:
+            live = self._get(eid)
+            given, live.given = live.given, {}
         with self.app.lock:
             row = self.app.one("SELECT * FROM esps WHERE id=?", eid)
             if not row:
@@ -156,6 +188,9 @@ class EspHub:
                          fw[:20] if isinstance(fw, str) else "", int(time.time()), eid)
             for cid, c in channels.items():
                 name = row["name"] if len(channels) == 1 else c["name"] or cid
+                old = self.app.one("SELECT d.*, f.level FROM devices d LEFT JOIN features f ON f.device_id=d.id WHERE esp=? AND ch=?", eid, cid)
+                if old:
+                    self._by_hand(old, c, given.get(cid))
                 self.app.run("INSERT OR IGNORE INTO devices(name,kind,room,state,esp,ch) VALUES(?,?,?,?,?,?)",
                              name, c["kind"], row["room"], c["state"], eid, cid)
                 self.app.run("UPDATE devices SET state=?, kind=? WHERE esp=? AND ch=? AND (state<>? OR kind<>?)",
@@ -180,6 +215,7 @@ class EspHub:
             commands = dict(live.want) if live.turn == turn else {}
             if commands:
                 live.want.clear()
+                live.given = commands
             view = live.viewing()
             update = self.app.updates.offer(eid) if live.turn == turn and not commands else None
         key = key_bytes(row["key"])
@@ -239,17 +275,13 @@ class EspHub:
         """`want`: True/False de bat tat, hoac muc 1-100. Gui lenh va cho mach bao da lam. Mach khong tra loi thi huy lenh, khong de lam muon."""
         if not self.online(eid, channel):
             return False
-        def reached(c):
-            if type(want) is int:
-                return c.get("state") == "on" and c.get("level") == want
-            return c.get("state") == ("on" if want else "off")
         with self.cond:
             live = self.live[eid]
             turn = live.turn
             live.want[channel] = want
             self.cond.notify_all()
             done = self.cond.wait_for(
-                lambda: live.turn > turn and reached(live.channels.get(channel, {}))
+                lambda: live.turn > turn and reached(live.channels.get(channel, {}), want)
                 and channel not in live.want, CONFIRM)
             if not done:
                 live.want.pop(channel, None)

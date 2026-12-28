@@ -13,6 +13,7 @@ import camera
 import camera_gia_lap
 import esp
 import server
+import sql_nha
 
 
 class Client:
@@ -258,6 +259,34 @@ class Test(unittest.TestCase):
         self.assertEqual(self.owner.call("/api/devices/%d/set" % d["id"], {"on": False})[0], 503)
         self.assertEqual(self.device_ids()["Den a"]["state"], "on")
         a.on = False
+
+    def test_button_on_board_is_logged(self):
+        """Bam nut tren mach thi vao lich su va hang cho SQL; lenh tu app khong bi ghi hai lan."""
+        self.app.sql = sql_nha.Mirror(self.app, {})
+        fan = {"id": "fan", "kind": "switch", "type": "fan", "name": "Quạt", "state": "off", "level": 67, "steps": 3}
+        a = FakeEsp(self.port, channels=[fan])
+        self.pair(a)
+        queue = lambda: [(r["user_id"], r["action"]) for r in self.app.all("SELECT * FROM sqlqueue ORDER BY id")]
+        a.post(a.body())
+        name = self.app.one("SELECT name FROM devices WHERE ch='fan'")["name"]
+        self.assertEqual(queue(), [])
+        fan.update(state="on", level=33, by="button")
+        a.post(a.body())
+        a.post(a.body())            # gui lai cung trang thai: khong ghi them
+        fan.update(level=67)
+        a.post(a.body())
+        del fan["by"]
+        fan.update(state="off")     # nhu khi mach khoi dong lai
+        a.post(a.body())
+        self.assertEqual(queue(), [(0, "level 33"), (0, "level 67"), (-1, "off")])
+        rows = [(r["who"], r["what"].split(" (")[0]) for r in self.app.all("SELECT * FROM log ORDER BY id")][-3:]
+        self.assertEqual(rows, [("Nút trên mạch", "bật " + name), ("Nút trên mạch", "chỉnh %s mức 67%%" % name), ("Mạch tự báo", "tắt " + name)])
+        a.run()
+        url = "/api/devices/%d/set" % self.app.one("SELECT id FROM devices WHERE ch='fan'")["id"]
+        self.assertEqual(self.owner.call(url, {"level": 100})[0], 200)
+        self.assertEqual(self.owner.call(url, {"on": False})[0], 200)
+        a.on = False
+        self.assertEqual(queue()[3:], [(1, "level 100"), (1, "off")])
 
     def test_offline_esp_never_acts_late(self):
         a = FakeEsp(self.port)

@@ -64,7 +64,7 @@
 #endif
 #endif
 
-#define FW_VERSION "1.8"
+#define FW_VERSION "1.9"
 #if CONFIG_IDF_TARGET_ESP32C6
 #define BOOT_PIN 9
 #else
@@ -82,7 +82,8 @@
 //   chỉnh mức: 0 = chỉ bật tắt, 1 = thanh trượt độ sáng, 2 đến 8 = số chế độ (nấc),
 //   đang bật?, mức lúc đầu, tên từng chế độ cách nhau bằng dấu phẩy (bỏ trống thì app tự đặt tên).
 // Chỉ đặt chỉnh mức khi chân đó nối MOSFET hoặc mạch công suất nhận PWM. Rơ-le thì để 0.
-struct Output { const char *id, *kind, *look, *name; int pin; bool activeLow; uint8_t adjust; volatile bool on; volatile uint8_t level; const char *labels = nullptr; };
+struct Output { const char *id, *kind, *look, *name; int pin; bool activeLow; uint8_t adjust; volatile bool on; volatile uint8_t level; const char *labels = nullptr;
+  volatile uint8_t presses = 0; uint8_t sent = 0, told = 0; };  // số lần bấm nút trên mạch: đã bấm, đang gửi, máy chủ đã nhận
 #if BOARD == 1
 #define TYPE "rl"
 #if CONFIG_IDF_TARGET_ESP32
@@ -657,6 +658,8 @@ String statusBody(bool wait) {
     JsonObject o = ch.add<JsonObject>();
     o["id"] = r.id; o["kind"] = r.kind; o["name"] = r.name; o["state"] = r.on ? "on" : "off";
     if (r.look[0]) o["type"] = r.look;
+    r.sent = r.presses;
+    if (r.sent != r.told) o["by"] = "button";
     if (r.adjust) o["level"] = r.level;
     if (r.adjust > 1) o["steps"] = r.adjust;
     if (r.adjust > 1 && r.labels) {
@@ -747,6 +750,7 @@ void buttonLoop() {
     f.level = f.level > 33 ? 100 : 67;
     setOutput(f, true);
   }
+  f.presses = f.presses + 1;
   logOutput("Nút bấm", f);
   changed = !pairing;
 }
@@ -789,6 +793,7 @@ bool syncOnce(bool wait) {
 #if HAS_OUTPUTS
   for (auto &r : outputs) {
     JsonVariant v = d["set"][r.id], l = d["lvl"][r.id];
+    r.told = r.sent;
     bool told = v.is<bool>();
     if (told) setOutput(r, v.as<bool>());
     if (r.adjust && l.is<int>() && l.as<int>() >= 1 && l.as<int>() <= 100) {
