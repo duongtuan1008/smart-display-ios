@@ -104,6 +104,7 @@ struct NhaEsp: Codable, Identifiable {
         case "cam": return "Camera"
         case "sen": return "Cảm biến"
         case "rl": return "Công tắc"
+        case "fan": return "Quạt"
         case "sd": return "Smart Display"
         default: return "Mạch ESP"
         }

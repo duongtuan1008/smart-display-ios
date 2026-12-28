@@ -14,7 +14,7 @@
 */
 
 // ====== CHỌN LOẠI MẠCH ======
-// 1 = công tắc rơ-le, 2 = ESP32-CAM AI Thinker, 3 = ESP32-S3 CAM (kiểu Freenove N16R8)
+// 1 = công tắc rơ-le, 2 = ESP32-CAM AI Thinker, 3 = ESP32-S3 CAM (kiểu Freenove N16R8), 4 = quạt, ESP32-S3 N16R8
 #ifndef BOARD
 #define BOARD 2
 #endif
@@ -40,6 +40,13 @@
 
 // Đèn báo khi ghép. RGB = đèn WS2812 trên mạch. Sửa cho đúng mạch của bạn, vì phải đếm số lần đèn nháy để ghép.
 #ifndef LED_PIN
+#if BOARD == 4
+#define LED_PIN 48
+#define LED_PIN2 38  // mạch DevKitC-1 đời v1.1 đặt đèn ở chân 38
+#define LED_RGB 1
+#endif
+#endif
+#ifndef LED_PIN
 #if BOARD == 2
 #define LED_PIN 33
 #define LED_LOW 1   // đèn đỏ mặt sau, sáng khi chân ở mức thấp
@@ -54,7 +61,7 @@
 #endif
 #endif
 
-#define FW_VERSION "1.4"
+#define FW_VERSION "1.5"
 
 // ====== CHỨC NĂNG CỦA MẠCH ======
 // Mạch tự báo các dòng dưới đây cho máy chủ, app tự hiện đúng nút cho từng loại. Sửa cho đúng mạch của bạn:
@@ -68,6 +75,28 @@ struct Output { const char *id, *kind, *look, *name; int pin; bool activeLow; ui
 Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 26, true, 0, false, 100}, {"r2", "switch", "", "Công tắc 2", 27, true, 0, false, 100}};
 #else
 Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 18, true, 0, false, 100}, {"r2", "switch", "", "Công tắc 2", 19, true, 0, false, 100}};
+#endif
+#define HAS_OUTPUTS 1
+#include "cam_bien.h"
+#elif BOARD == 4
+#define TYPE "fan"
+// Loại quạt: 1 = quạt DC qua MOSFET, 2 = quạt 220V qua rơ-le (chỉ bật tắt), 3 = quạt máy tính 4 dây (PWM thẳng vào quạt)
+#ifndef FAN
+#define FAN 1
+#endif
+#define FAN_PIN 5
+#define BUTTON_PIN 0  // nút BOOT trên mạch: Tắt, Thấp, Trung bình, Cao
+#if FAN == 2
+Output outputs[] = {{"fan", "switch", "fan", "Quạt", FAN_PIN, true, 0, false, 100}};
+#else
+Output outputs[] = {{"fan", "switch", "fan", "Quạt", FAN_PIN, false, 3, false, 67}};
+#endif
+#if FAN == 3
+#define PWM_HZ 25000
+#define MIN_DUTY 50
+#else
+#define PWM_HZ 5000
+#define MIN_DUTY 90  // dưới mức này quạt dễ đứng yên mà vẫn ăn điện
 #endif
 #define HAS_OUTPUTS 1
 #include "cam_bien.h"
@@ -88,6 +117,13 @@ Output outputs[] = {{"flash", "switch", "light", "Đèn flash", 4, false, 1, fal
 #ifndef MAX_DUTY
 #define MAX_DUTY 255
 #endif
+#ifndef MIN_DUTY
+#define MIN_DUTY 0
+#endif
+#ifndef PWM_HZ
+#define PWM_HZ 5000
+#endif
+#define HAS_CAMERA (BOARD == 2 || BOARD == 3)
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
@@ -168,6 +204,9 @@ bool sendRequest(Client &c, const String &host, const char *method, const char *
   return c.write((const uint8_t *)q.c_str(), q.length()) == q.length() && (!len || c.write(body, len) == len);
 }
 
+volatile bool changed = false;  // vừa bấm nút trên mạch, cần báo máy chủ ngay
+bool cutShort = false;          // bỏ dở lần chờ lệnh để báo trạng thái mới
+
 // Trả về mã HTTP, hoặc -1 nếu trả lời dở dang.
 int readReply(Client &c, String &reply, String &replySign, uint32_t waitMs) {
   int64_t end = upMs() + waitMs;
@@ -176,6 +215,7 @@ int readReply(Client &c, String &reply, String &replySign, uint32_t waitMs) {
   while (true) {  // dòng trạng thái và các tiêu đề
     int b = c.read();
     if (b < 0) {
+      if (changed && !code && line.isEmpty()) { cutShort = true; return -1; }
       if (!c.connected() || upMs() > end) return -1;
       delay(5);
       continue;
@@ -263,6 +303,9 @@ int64_t blinkStart = 0, linkStart = 0;
 void led(bool on) {
 #ifdef LED_RGB
   rgbLedWrite(LED_PIN, 0, on ? 60 : 0, on ? 60 : 0);
+#ifdef LED_PIN2
+  rgbLedWrite(LED_PIN2, 0, on ? 60 : 0, on ? 60 : 0);
+#endif
 #elif defined(LED_LOW)
   digitalWrite(LED_PIN, on ? LOW : HIGH);
 #else
@@ -484,7 +527,7 @@ void pairingLoop() {
 }
 
 // ---------- Camera ----------
-#if BOARD != 1
+#if HAS_CAMERA
 const framesize_t BIG = FRAMESIZE_VGA;
 
 bool startCamera() {
@@ -554,7 +597,7 @@ String statusBody(bool wait) {
   d["fw"] = FW_VERSION;
   d["wait"] = wait;
   JsonArray ch = d["ch"].to<JsonArray>();
-#if BOARD != 1
+#if HAS_CAMERA
   if (cameraOk) {
     JsonObject o = ch.add<JsonObject>();
     o["id"] = "cam"; o["kind"] = "camera"; o["state"] = "";
@@ -571,7 +614,7 @@ String statusBody(bool wait) {
     if (r.adjust > 1) o["steps"] = r.adjust;
   }
 #endif
-#if BOARD == 1
+#if !HAS_CAMERA
   for (Sensor *v : {&temp, &humi, &lux}) {
     if (!v->ok) continue;
     JsonObject o = ch.add<JsonObject>();
@@ -587,7 +630,13 @@ String statusBody(bool wait) {
 #if HAS_OUTPUTS
 void setOutput(Output &r, bool on) {
   if (r.adjust) {
-    uint32_t duty = on ? (uint32_t)r.level * MAX_DUTY / 100 : 0;
+    uint32_t duty = on ? MIN_DUTY + (uint32_t)r.level * (MAX_DUTY - MIN_DUTY) / 100 : 0;
+#if BOARD == 4
+    if (on && !r.on && r.level < 100) {  // đẩy mạnh nửa giây cho quạt quay, rồi mới hạ xuống mức chọn
+      ledcWrite(r.pin, 255);
+      delay(500);
+    }
+#endif
     ledcWrite(r.pin, r.activeLow ? 255 - duty : duty);
   } else {
     digitalWrite(r.pin, on != r.activeLow ? HIGH : LOW);
@@ -599,13 +648,39 @@ void startOutputs() {
   uint8_t channel = 2;  // camera dùng kênh 0 và bộ đếm giờ 0
   for (auto &r : outputs) {
     if (r.adjust) {
-      ledcAttachChannel(r.pin, 5000, 8, channel++);
+      ledcAttachChannel(r.pin, PWM_HZ, 8, channel++);
     } else {
       digitalWrite(r.pin, r.activeLow ? HIGH : LOW);
       pinMode(r.pin, OUTPUT);
     }
     setOutput(r, false);
   }
+}
+#endif
+
+#ifdef BUTTON_PIN
+// Bấm nút để đổi mức ngay trên mạch, kể cả khi mất mạng.
+void buttonLoop() {
+  static bool down = false;
+  static int64_t since = 0;
+  bool now = digitalRead(BUTTON_PIN) == LOW;
+  if (now == down || upMs() - since < 60) return;
+  down = now;
+  since = upMs();
+  if (!down) return;
+  Output &f = outputs[0];
+  if (!f.adjust) {
+    setOutput(f, !f.on);
+  } else if (!f.on) {
+    f.level = 33;
+    setOutput(f, true);
+  } else if (f.level > 67) {
+    setOutput(f, false);
+  } else {
+    f.level = f.level > 33 ? 100 : 67;
+    setOutput(f, true);
+  }
+  changed = true;
 }
 #endif
 
@@ -620,6 +695,7 @@ bool watched = false;  // đang có người xem camera qua địa chỉ https
 
 // Trả về true khi máy chủ nhận và chữ ký trả lời đúng.
 bool syncOnce(bool wait) {
+  changed = cutShort = false;
   String body = statusBody(wait);
   heard = watched = false;
   String stamp = String((long long)nextStamp());
@@ -627,6 +703,7 @@ bool syncOnce(bool wait) {
   int code = httpCall("POST", "/esp/sync",
                       "X-Nha-Id: " + devId + "\r\nX-Nha-Time: " + stamp + "\r\nX-Nha-Sign: " + sign(devId + "|" + stamp + "|" + sha256(body)) + "\r\n",
                       body, reply, sig, 28000);
+  if (cutShort) return heard = true;
   JsonDocument d;
   if (code == 401 && !deserializeJson(d, reply) && d["time"].is<int64_t>()) {
     clockOffset = d["time"].as<int64_t>() - upMs();
@@ -651,7 +728,7 @@ bool syncOnce(bool wait) {
   return true;
 }
 
-#if BOARD != 1
+#if HAS_CAMERA
 // Gửi hình qua https tới khi không còn ai xem hoặc app vừa gửi lệnh. Trả về false nếu đường truyền hỏng.
 // Gửi trước vài khung rồi mới đọc trả lời, vì chờ từng khung một thì đường xa chỉ được 2-3 hình/giây.
 bool pushFrames() {
@@ -702,12 +779,12 @@ void syncTask(void *) {
   while (true) {
     if (WiFi.status() != WL_CONNECTED) { ok = false; delay(500); continue; }
     bool was = ok;
-#if BOARD == 1
+#if !HAS_CAMERA
     readSensors();
 #endif
     ok = syncOnce(ok);  // lần đầu báo ngay, sau đó giữ kết nối để chờ lệnh
     if (ok != was) Serial.println(ok ? "Đã nối máy chủ nhà." : "Chưa nối được máy chủ (hoặc chưa thêm mạch vào app).");
-#if BOARD != 1
+#if HAS_CAMERA
     if (ok && watched && viaRemote && cameraOk) { ok = pushFrames(); continue; }
 #endif
     if (viaRemote && ok && upMs() - remoteSince > 600000) {  // thỉnh thoảng thử lại đường trong nhà, nhanh hơn
@@ -738,6 +815,9 @@ void setup() {
 #if HAS_OUTPUTS
   startOutputs();
 #endif
+#ifdef BUTTON_PIN
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+#endif
   psa_crypto_init();
   prefs.begin("nha");
   // Cắm lại nguồn 5 lần liên tiếp thì xóa hết. Không tính những lần tự khởi động lại do nguồn yếu.
@@ -761,7 +841,7 @@ void setup() {
   WiFi.setAutoReconnect(true);
   WiFi.setSleep(false);
   WiFi.begin(wifiName.c_str(), wifiPass.c_str());
-#if BOARD != 1
+#if HAS_CAMERA
 #if BOARD == 2
   setCpuFrequencyMhz(160);
 #endif
@@ -769,7 +849,7 @@ void setup() {
   Serial.println(cameraOk ? "Camera sẵn sàng." : "Không mở được camera: kiểm tra cáp và nguồn 5V.");
   if (cameraOk) startStream();
 #endif
-#if BOARD == 1
+#if !HAS_CAMERA
   findSensors();
 #endif
   xTaskCreate(syncTask, "sync", 12288, nullptr, 1, nullptr);
@@ -778,6 +858,9 @@ void setup() {
 void loop() {
   static bool cleared = false;
   if (!cleared && millis() > 8000) { prefs.putInt("boots", 0); cleared = true; }
+#ifdef BUTTON_PIN
+  buttonLoop();
+#endif
   if (pairing) pairingLoop();
   delay(pairing ? 5 : 50);
 }

@@ -23,6 +23,9 @@ jobs:
           - {name: esp32s3cam, fqbn: "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=huge_app", board: 3}
           - {name: role-esp32, fqbn: "esp32:esp32:esp32:PartitionScheme=huge_app", board: 1}
           - {name: role-esp32c6, fqbn: "esp32:esp32:esp32c6:PartitionScheme=huge_app", board: 1}
+          - {name: quat-s3-dc, fqbn: "esp32:esp32:esp32s3:PartitionScheme=huge_app", board: "4 -DFAN=1"}
+          - {name: quat-s3-220v, fqbn: "esp32:esp32:esp32s3:PartitionScheme=huge_app", board: "4 -DFAN=2"}
+          - {name: quat-s3-pc, fqbn: "esp32:esp32:esp32s3:PartitionScheme=huge_app", board: "4 -DFAN=3"}
     name: ${{ matrix.target.name }} (core ${{ matrix.core }})
     steps:
       - uses: actions/checkout@v4

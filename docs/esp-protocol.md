@@ -3,7 +3,7 @@
 Máy chủ: `may-chu-nha/esp.py`. Firmware mẫu: `esp-nha/esp-nha.ino`.
 
 ## Nhận diện
-- **id**: `<loại>-<12 hex viết thường của MAC gốc>`. Loại: `sw` đồng hồ, `cam` camera, `sen` cảm biến, `rl` công tắc, `sd` Smart Display. id không phải bí mật.
+- **id**: `<loại>-<12 hex viết thường của MAC gốc>`. Loại: `sw` đồng hồ, `cam` camera, `sen` cảm biến, `rl` công tắc, `fan` quạt, `sd` Smart Display. id không phải bí mật.
 - **key**: 32 byte ngẫu nhiên, tạo trên mạch ở lần bật đầu, lưu trong NVS. Dạng chữ: base64url không có `=`, 43 ký tự. Không suy ra từ MAC, không nằm trong mã nguồn.
 - **name**: UTF-8, tối đa 24 byte.
 - **Link ghép / QR**: `smarthome://pair?id=<id>&key=<key>&name=<tên mã hóa URL>&type=<loại>`. App luôn hỏi chủ nhà trước khi thêm. Ai thấy link này là có khóa, nên chỉ hiện khi người dùng yêu cầu.
