@@ -19,7 +19,7 @@ jobs:
       matrix:
         core: ["3.3.0", "3.3.13"]
         target:
-          - {name: esp32cam, fqbn: "esp32:esp32:esp32cam", board: 2, partitions: phan-vung-cam, max: 2031616}
+          - {name: esp32cam, fqbn: "esp32:esp32:esp32cam", board: 2, partitions: phan-vung-cam, max: 2031616, release_core: "3.3.0"}
           - {name: esp32s3cam, fqbn: "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB", board: 3}
           - {name: role-esp32, fqbn: "esp32:esp32:esp32:PartitionScheme=min_spiffs", board: 1}
           - {name: role-esp32c6, fqbn: "esp32:esp32:esp32c6:PartitionScheme=min_spiffs", board: 1}
@@ -35,15 +35,16 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@${{ matrix.core }}
           arduino-cli lib install ArduinoJson@7
+          # ESP32-CAM 4MB chỉ vừa hai vùng cập nhật khi build bằng core 3.3.0. Core mới hơn chỉ build thử.
           EXTRA=()
-          if [ -n "${{ matrix.target.partitions }}" ]; then
+          if [ -n "${{ matrix.target.partitions }}" ] && [ "${{ matrix.target.release_core }}" = "${{ matrix.core }}" ]; then
             cp "esp-nha/${{ matrix.target.partitions }}.csv" esp-nha/partitions.csv
             EXTRA=(--build-property "upload.maximum_size=${{ matrix.target.max }}")
           fi
           arduino-cli compile "${EXTRA[@]}" --warnings default --fqbn "${{ matrix.target.fqbn }}" --build-property "compiler.cpp.extra_flags=-DBOARD=${{ matrix.target.board }}" --output-dir out esp-nha
       # File gộp, nạp thẳng vào địa chỉ 0x0
       - uses: actions/upload-artifact@v4
-        if: matrix.core == '3.3.13'
+        if: matrix.core == (matrix.target.release_core || '3.3.13')
         with:
           name: ${{ matrix.target.name }}
           path: |
