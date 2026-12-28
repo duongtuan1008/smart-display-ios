@@ -38,9 +38,11 @@ final class NhaBle: NSObject, ObservableObject {
     private static let service = CBUUID(string: "7A0B1001-3C4D-4E5F-8A9B-5357415443A1")
     private static let writeID = CBUUID(string: "7A0B1002-3C4D-4E5F-8A9B-5357415443A1")
     private static let notifyID = CBUUID(string: "7A0B1003-3C4D-4E5F-8A9B-5357415443A1")
+    private static let screenServices = [CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"), CBUUID(string: "1812")]
+    private static let noPairing = "Mạch này đang nối với iPhone nhưng chưa mở phần ghép. Hãy vào Cài đặt iPhone, Bluetooth, bấm chữ i cạnh tên mạch, chọn Quên thiết bị này, rồi rút, cắm lại nguồn mạch và tìm lại. Nếu vẫn vậy thì mạch cần nạp bản phần mềm mới."
     private enum Msg: UInt8 { case phonePub = 1, espPub, phoneCommit, espCommit, phoneNonce, espNonce, sealed, fail = 15 }
 
-    private static let refused = "Mạch từ chối ghép. Nếu là đồng hồ: vào Cài đặt, Thiết bị, bấm Ghép lại, thử lại trong app rồi bấm Cho phép trên đồng hồ."
+    private static let refused = "Mạch từ chối ghép. Nếu là mạch màn hình: rút, cắm lại nguồn; mạch đã ghép rồi thì giữ nút BOOT 8 giây. Nếu là đồng hồ: vào Cài đặt, Thiết bị, bấm Ghép lại, thử lại trong app rồi bấm Cho phép trên đồng hồ."
 
     private var central: CBCentralManager?
     private var peripherals: [UUID: CBPeripheral] = [:]
@@ -63,6 +65,13 @@ final class NhaBle: NSObject, ObservableObject {
         for p in central?.retrieveConnectedPeripherals(withServices: [Self.service]) ?? [] {
             peripherals[p.identifier] = p
             found.append(Found(id: p.identifier, name: p.name ?? "Đồng hồ đang nối", rssi: -50))
+        }
+        // Mạch màn hình đang nối sẵn để nhận thông báo: iOS có thể còn nhớ danh sách dịch vụ cũ, nên tìm thêm theo dịch vụ khác và tên.
+        for p in central?.retrieveConnectedPeripherals(withServices: Self.screenServices) ?? []
+        where !found.contains(where: { $0.id == p.identifier }) {
+            guard let n = p.name, n.hasPrefix("Smart Display") || n.hasPrefix("Nha-") else { continue }
+            peripherals[p.identifier] = p
+            found.append(Found(id: p.identifier, name: n, rssi: -50))
         }
     }
 
@@ -233,7 +242,9 @@ extension NhaBle: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     nonisolated func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
-        p.services?.forEach { p.discoverCharacteristics(nil, for: $0) }
+        let mine = (p.services ?? []).filter { $0.uuid == CBUUID(string: "7A0B1001-3C4D-4E5F-8A9B-5357415443A1") }
+        if mine.isEmpty { Task { @MainActor in if link === p { drop(Self.noPairing) } } }
+        mine.forEach { p.discoverCharacteristics(nil, for: $0) }
     }
 
     nonisolated func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
@@ -320,7 +331,7 @@ struct NhaBleForm: View {
                     }
                 }
             } header: { Text("Mạch mới ở gần") } footer: {
-                Text("Cắm nguồn cho mạch. Mạch mới chớp đèn nhẹ mỗi 2 giây và chờ ghép trong 10 phút. Mạch đã dùng rồi: giữ nút BOOT 8 giây để cài lại, riêng ESP32-CAM thì rút, cắm nguồn 5 lần liên tiếp.")
+                Text("Cắm nguồn cho mạch. Mạch mới chớp đèn nhẹ mỗi 2 giây và chờ ghép trong 10 phút. Mạch đã dùng rồi: giữ nút BOOT 8 giây để cài lại, riêng ESP32-CAM thì rút, cắm nguồn 5 lần liên tiếp. Không thấy mạch màn hình: vào Cài đặt iPhone, Bluetooth, quên \"Smart Display\" rồi cắm lại nguồn mạch.")
             }
         case .connecting: wait("Đang nối với mạch. Nếu mạch có màn hình, hãy bấm đồng ý trên đó…")
         case .checking: wait("Đang xác nhận mạch…")
