@@ -30,6 +30,9 @@
 #if ESP_ARDUINO_VERSION_MAJOR != 3
 #error "Cài gói esp32 bản 3.3.13: Công cụ > Board > Boards Manager > esp32 > chọn 3.3.13"
 #endif
+#if __has_include(<BLEDevice.h>) && __has_include(<FreeRTOS.h>)  // chỉ thư viện cũ mới có FreeRTOS.h nằm ngoài cùng
+#error "Arduino đang dùng thư viện Bluetooth cũ. Chuyển thư mục ESP32_BLE_Arduino ra khỏi Documents/Arduino/libraries rồi build lại."
+#endif
 #include <BLEDevice.h>
 #if CONFIG_BLUEDROID_ENABLED && __has_include(<BLE2902.h>)
 #include <BLE2902.h>
