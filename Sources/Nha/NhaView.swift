@@ -422,6 +422,7 @@ struct NhaControlCard: View {
                     .foregroundColor(device.isOn && device.online ? device.icon.color : Nha.dim).frame(width: 48)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(device.name).font(.headline).foregroundColor(Nha.text)
+                    if !device.room.isEmpty { Text(device.room).font(.footnote).foregroundColor(Nha.dim) }
                     HStack(spacing: 6) {
                         Circle().fill(device.online && device.isOn ? Nha.green : Nha.dim).frame(width: 9, height: 9)
                         Text(device.stateText + (device.control ? "" : " · chỉ xem")).font(.subheadline)
@@ -429,7 +430,6 @@ struct NhaControlCard: View {
                     }
                 }
                 Spacer()
-                Text(device.room).font(.footnote).foregroundColor(Nha.dim)
                 Menu {
                     Button(action: showLog) { Label("Lịch sử bật tắt", systemImage: "clock") }
                     if store.me?.isOwner == true {
