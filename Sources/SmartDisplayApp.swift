@@ -25,13 +25,16 @@ struct SmartDisplayApp: App {
 struct RootView: View {
     @EnvironmentObject private var store: DisplayStore
     @Environment(\.scenePhase) private var scenePhase
+    /// Mở lại đúng tab dùng lần trước (đồng hồ S3 chỉ cần tab Đồng hồ, không cần WiFi).
+    @AppStorage("root.tab") private var tab = 0
 
     var body: some View {
-        TabView {
-            HomeView().tabItem { Label("Màn hình", systemImage: "speedometer") }
-            PhotosView().tabItem { Label("Ảnh nền", systemImage: "photo.on.rectangle") }
-            GifView().tabItem { Label("GIF", systemImage: "sparkles") }
-            SettingsView().tabItem { Label("Cài đặt", systemImage: "gearshape") }
+        TabView(selection: $tab) {
+            HomeView().tabItem { Label("Màn hình", systemImage: "speedometer") }.tag(0)
+            PhotosView().tabItem { Label("Ảnh nền", systemImage: "photo.on.rectangle") }.tag(1)
+            GifView().tabItem { Label("GIF", systemImage: "sparkles") }.tag(2)
+            WatchView().tabItem { Label("Đồng hồ", systemImage: "applewatch") }.tag(3)
+            SettingsView().tabItem { Label("Cài đặt", systemImage: "gearshape") }.tag(4)
         }
         .overlay(alignment: .top) {
             if let busy = store.busy {

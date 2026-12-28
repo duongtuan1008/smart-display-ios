@@ -2,14 +2,37 @@ name: Build iPhone app
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: ipa-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - name: Tạo lại project Xcode từ project.yml
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Kiểm tra ADPCM (giọng nói đồng hồ)
+        run: |
+          xcrun swiftc -O -o adpcm-check Sources/Watch/Voice.swift Tests/adpcm/main.swift
+          ./adpcm-check
+      - name: Kiểm tra đọc link Google Maps
+        run: |
+          xcrun swiftc -O -o placelink-check Sources/Watch/PlaceLink.swift Tests/placelink/main.swift
+          ./placelink-check
+      - name: Kiểm tra mã hóa ghép Bluetooth
+        run: |
+          xcrun swiftc -O -o ble-check Sources/Nha/NhaBleCrypto.swift Tests/ble/main.swift
+          ./ble-check Tests/ble/vectors.txt
+      - name: Kiểm tra máy chủ nhà
+        run: python3 may-chu-nha/kiem_thu.py
       - name: Build (chưa ký)
         run: |
           xcodebuild -project SmartDisplay.xcodeproj -scheme SmartDisplay -configuration Release \
@@ -18,7 +41,92 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/SmartDisplay.app Payload/
           zip -qry SmartDisplay.ipa Payload
+      - name: Build app SmartWatch (iOS 15, chỉ Bluetooth)
+        run: |
+          xcodebuild -project SmartDisplay.xcodeproj -scheme SmartWatch -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build-watch \
+            CODE_SIGNING_ALLOWED=NO build
+          rm -rf WPayload && mkdir -p WPayload/Payload
+          cp -R build-watch/Build/Products/Release-iphoneos/SmartWatch.app WPayload/Payload/
+          (cd WPayload && zip -qry ../SmartWatch.ipa Payload)
+      - name: Chụp ảnh giao diện SmartWatch trên máy ảo
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          xcodebuild -project SmartDisplay.xcodeproj -scheme SmartWatch -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO build
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for r,l in sorted(d.items(),reverse=True) if 'iOS' in r for x in l if x['name'].startswith('iPhone') and 'Pro Max' not in x['name']))")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance dark
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryLevel 100 --cellularBars 4 || true
+          APP=build-sim/Build/Products/Debug-iphonesimulator/SmartWatch.app
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.smartdisplay.watch -demo
+          sleep 30
+          xcrun simctl io "$UDID" screenshot SmartWatch-ui-1.png
+          xcrun simctl terminate "$UDID" com.smartdisplay.watch
+          SIMCTL_CHILD_DEMO_PAGE=1 xcrun simctl launch --stdout=$PWD/app-out.txt --stderr=$PWD/app-err.txt "$UDID" com.smartdisplay.watch -demo
+          sleep 30
+          echo "--- stdout/stderr:"; cat app-out.txt app-err.txt 2>/dev/null | tail -40 || true
+          xcrun simctl io "$UDID" screenshot SmartWatch-ui-2.png
+          # Ảnh đen thì xem luồng chính đang kẹt ở đâu, rồi chụp lại.
+          if [ "$(stat -f %z SmartWatch-ui-2.png)" -lt 200000 ]; then
+            sample SmartWatch 3 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -70 || true
+            sleep 30
+            xcrun simctl io "$UDID" screenshot SmartWatch-ui-2.png
+          fi
+          echo "--- tiến trình app:"; xcrun simctl spawn "$UDID" launchctl list | grep -i smartwatch || echo "app không chạy"
+          echo "--- crash:"; f=$(find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs -iname '*SmartWatch*' 2>/dev/null | head -1); echo "$f"; [ -n "$f" ] && head -c 9000 "$f" || true
+          echo "--- log:"; xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "SmartWatch"' 2>/dev/null | grep -iE "error|fault|crash|assert|fatal" | tail -40 || true
+          ls -la SmartWatch-ui-*.png
+      - name: Chụp tab Nhà với máy chủ thật trên máy ảo
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          (cd may-chu-nha && python3 server.py --chi-may-nay > ../nha.log 2>&1 &)
+          for i in $(seq 60); do curl -sf localhost:8080/ >/dev/null && break; sleep 2; done
+          CODE=$(grep -oE '[0-9]{8}$' nha.log | head -1)
+          PASS=$(openssl rand -hex 12)
+          TOKEN=$(curl -sf localhost:8080/api/setup -d "{\"code\":\"$CODE\",\"name\":\"chunha\",\"password\":\"$PASS\"}" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+          curl -sf localhost:8080/api/users -H "Authorization: Bearer $TOKEN" -d "{\"name\":\"mevy\",\"password\":\"$PASS\",\"role\":\"member\"}"
+          curl -sf localhost:8080/api/users -H "Authorization: Bearer $TOKEN" -d "{\"name\":\"khach\",\"password\":\"$PASS\",\"role\":\"guest\",\"hours\":24}"
+          curl -sf localhost:8080/api/users/2/grant -H "Authorization: Bearer $TOKEN" -d '{"device":1,"level":"view"}'
+          for D in 1 2 3 4 5 6; do [ $D = 2 ] || curl -sf localhost:8080/api/devices/$D/delete -H "Authorization: Bearer $TOKEN" -d '{}'; done
+          python3 may-chu-nha/esp_gia_lap.py http://localhost:8080 "$TOKEN" > esp.log 2>&1 &
+          sleep 15
+          python3 may-chu-nha/so_do_mau.py may-chu-nha/du_lieu/nha.db
+          UDID=$(xcrun simctl list devices booted -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for l in d.values() for x in l))")
+          export SIMCTL_CHILD_NHA_URL=http://localhost:8080 SIMCTL_CHILD_NHA_USER=chunha SIMCTL_CHILD_NHA_PASS=$PASS
+          curl -sf localhost:8080/api/esps -H "Authorization: Bearer $TOKEN" || true; sleep 3
+          FAN=$(curl -sf localhost:8080/api/devices -H "Authorization: Bearer $TOKEN" | python3 -c "import json,sys;print(next(d['id'] for d in json.load(sys.stdin)['devices'] if d.get('look')=='fan'))")
+          for B in '{"on":true}' '{"level":67}'; do curl -s localhost:8080/api/devices/$FAN/set -H "Authorization: Bearer $TOKEN" -d "$B"; done
+          for PAGE in welcome login home dark edit control screen stats notices settings add devices esp camera; do
+            xcrun simctl terminate "$UDID" com.smartdisplay.watch || true
+            SIMCTL_CHILD_NHA_PAGE=$PAGE xcrun simctl launch "$UDID" com.smartdisplay.watch -demo
+            sleep 14
+            xcrun simctl io "$UDID" screenshot SmartWatch-ui-nha-$PAGE.png
+          done
+          curl -sf localhost:8080/api/log -H "Authorization: Bearer $TOKEN"
       - uses: actions/upload-artifact@v4
         with:
           name: SmartDisplay-ipa
-          path: SmartDisplay.ipa
+          path: |
+            SmartDisplay.ipa
+            SmartWatch.ipa
+            SmartWatch-ui-*.png
+      - name: Đăng .ipa lên bản phát hành thử
+        if: contains(fromJSON('["watch-s3-bluetooth", "nha-camera"]'), github.head_ref || github.ref_name)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          case "$BRANCH" in
+            watch-s3-bluetooth) TAG=watch-s3-latest; TITLE="SmartDisplay (đồng hồ S3) bản thử" ;;
+            *) TAG=nha-latest; TITLE="Nhà thông minh bản thử" ;;
+          esac
+          gh release delete "$TAG" --yes --cleanup-tag -R "$GITHUB_REPOSITORY" || true
+          FILES="SmartDisplay.ipa SmartWatch.ipa $(ls SmartWatch-ui-*.png 2>/dev/null | tr '\n' ' ')"
+          gh release create "$TAG" $FILES --prerelease --target "${{ github.event.pull_request.head.sha || github.sha }}" \
+            --title "$TITLE" --notes "Tự tạo từ nhánh $BRANCH." -R "$GITHUB_REPOSITORY"
