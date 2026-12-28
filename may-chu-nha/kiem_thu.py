@@ -1,5 +1,6 @@
 """Kiem thu may chu: python kiem_thu.py"""
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -316,7 +317,7 @@ class Test(unittest.TestCase):
         """Mach tu bao chuc nang; chu nha them bot tung chuc nang."""
         board = FakeEsp(self.port, channels=[
             {"id": "den", "kind": "switch", "type": "light", "name": "Đèn", "state": "off", "level": 40},
-            {"id": "quat", "kind": "switch", "type": "fan", "name": "Quạt", "state": "off", "level": 100, "steps": 3},
+            {"id": "quat", "kind": "switch", "type": "fan", "name": "Quạt", "state": "off", "level": 100, "steps": 3, "labels": ["Nhẹ", "Vừa", "Mạnh"]},
             {"id": "t", "kind": "sensor", "name": "Nhiệt độ", "state": "27 °C", "level": 5, "type": "<x>"}])
         self.owner.call("/api/esps", {"id": board.eid, "key": board.text, "name": "Phòng", "room": "Khách"})
         board.run()
@@ -325,6 +326,7 @@ class Test(unittest.TestCase):
         d = mine()
         self.assertEqual((d["Đèn"]["look"], d["Đèn"]["level"], d["Đèn"]["steps"]), ("light", 40, None))
         self.assertEqual((d["Quạt"]["look"], d["Quạt"]["level"], d["Quạt"]["steps"]), ("fan", 100, 3))
+        self.assertEqual((d["Quạt"]["labels"], d["Đèn"]["labels"]), (["Nhẹ", "Vừa", "Mạnh"], None))
         self.assertEqual((d["Nhiệt độ"]["look"], d["Nhiệt độ"]["level"]), ("", None))
         den = "/api/devices/%d" % d["Đèn"]["id"]
         self.assertEqual(self.owner.call(den + "/set", {"level": 70})[0], 200)
@@ -376,6 +378,63 @@ class Test(unittest.TestCase):
         self.assertEqual(got, [(200, b"\xff\xd8hai")])
         self.assertEqual(self.client().call("/api/cameras/%d/frame" % did)[0], 401)
         link.close()
+
+    def test_firmware_update(self):
+        new = b"\xe9" + os.urandom(20000)
+        files = {"ota.json": json.dumps({"quat-s3-dc": {"ver": "1.10", "size": len(new), "sha256": hashlib.sha256(new).hexdigest()}}).encode(),
+                 "quat-s3-dc-ota.bin": new}
+        self.app.updates.fetch = files.__getitem__
+        fan = FakeEsp(self.port, "fan-0123456789ab")
+        self.owner.call("/api/esps", {"id": fan.eid, "key": fan.text, "name": "Quạt", "room": ""})
+        path = "/api/esps/" + fan.eid + "/update"
+
+        def report(fw, wait=False):
+            return fan.post(json.dumps({"fw": fw, "ota": "quat-s3-dc", "wait": wait, "ch": []}).encode())[1]
+
+        def view():
+            return next(e for e in self.owner.call("/api/esps")[1]["esps"] if e["id"] == fan.eid)["update"]
+
+        def download(sha, key=None):
+            fan.last = max(fan.last + 1, esp.now_ms())
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.request("GET", "/esp/ota", headers={"X-Nha-Id": fan.eid, "X-Nha-Time": str(fan.last), "X-Nha-Sha": sha,
+                                                  "X-Nha-Sign": esp.sign_ota(key or fan.key, fan.eid, fan.last, sha)})
+            r = c.getresponse()
+            return r.status, r.read()
+        self.assertEqual(self.owner.call(path, {})[0], 503)             # mach chua noi
+        report("1.9")
+        view()
+        time.sleep(0.3)
+        self.assertEqual((view()["new"], view()["latest"]), (True, "1.10"))
+        self.assertEqual(download(hashlib.sha256(new).hexdigest())[0], 404)      # chua ai bam cap nhat
+        self.owner.call("/api/users", {"name": "vy", "password": PW, "role": "member"})
+        vy = self.client()
+        vy.call("/api/login", {"name": "vy", "password": PW})
+        self.assertEqual(vy.call(path, {})[0], 403)
+
+        threading.Timer(0.3, self.owner.call, args=(path, {})).start()
+        start = time.monotonic()
+        offer = report("1.9", wait=True)["ota"]                          # mach dang cho duoc danh thuc
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertNotIn("ota", report("1.9"))                           # chi moi mot lan, mach bo do thi bao loi
+        self.assertEqual(view()["state"], "loi")
+
+        self.owner.call(path, {})
+        time.sleep(0.3)
+        offer = report("1.9")["ota"]
+        self.assertEqual(download(offer["sha"], key=b"k" * 32)[0], 401)
+        self.assertEqual(download(offer["sha"]), (200, new))
+        self.assertEqual(view()["state"], "khoi-dong")
+        report("1.10")
+        self.assertEqual((view()["state"], view()["new"]), ("xong", False))
+
+        files["quat-s3-dc-ota.bin"] = b"hong"                           # file sai SHA-256 thi khong bao gio toi mach
+        for f in os.listdir(self.app.updates.folder):
+            os.remove(os.path.join(self.app.updates.folder, f))
+        self.owner.call(path, {})
+        time.sleep(0.3)
+        self.assertEqual(view()["state"], "loi")
+        self.assertNotIn("ota", report("1.10"))
 
     def test_slow_camera_keeps_last_picture(self):
         cam = camera.PushCamera("push:thu/cam")

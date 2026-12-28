@@ -2,11 +2,13 @@
 import base64
 import hashlib
 import hmac
+import json
 import re
 import threading
 import time
 
 from camera import IDLE
+from cap_nhat import TARGET
 
 ID = re.compile(r"[a-z]{2,4}-[0-9a-f]{12}")
 TYPE = re.compile(r"[a-z]{1,12}")
@@ -40,6 +42,10 @@ def sign_frame(key, eid, stamp, channel, body):
     return _mac(key, "f|%s|%s|%s|%s" % (eid, stamp, channel, hashlib.sha256(body).hexdigest()))
 
 
+def sign_ota(key, eid, stamp, sha):
+    return _mac(key, "o|%s|%s|%s" % (eid, stamp, sha))
+
+
 def sign_reply(key, stamp, body):
     return _mac(key, "r|%s|%s" % (stamp, hashlib.sha256(body).hexdigest()))
 
@@ -56,6 +62,7 @@ class Live:
         self.ip = None
         self.channels = {}
         self.want = {}
+        self.target = ""        # ten ban firmware, rong neu mach khong cap nhat tu xa duoc
         self.viewed = {}        # kenh camera tu gui hinh -> lan cuoi co nguoi xem
         self.turn = 0           # so lan mach da bao trang thai
 
@@ -82,13 +89,18 @@ class EspHub:
                 self.live[eid] = Live(max(old.stamp, old.frame))
             self.cond.notify_all()
 
-    def verify(self, eid, stamp, sign, body, channel=None):
-        """`channel`: khi mach gui hinh cua kenh do, thay vi bao trang thai."""
+    def verify(self, eid, stamp, sign, body, channel=None, ota=None):
+        """`channel`: khi mach gui hinh cua kenh do. `ota`: khi mach tai firmware co SHA-256 do. Khong co ca hai la /esp/sync."""
         row = self.app.one("SELECT key FROM esps WHERE id=?", eid) if ID.fullmatch(eid) else None
         if not row or not re.fullmatch(r"[0-9]{13}", stamp):
             return None
         key = key_bytes(row["key"])
-        good = sign_request(key, eid, stamp, body) if channel is None else sign_frame(key, eid, stamp, channel, body)
+        if ota is not None:
+            good = sign_ota(key, eid, stamp, ota)
+        elif channel is not None:
+            good = sign_frame(key, eid, stamp, channel, body)
+        else:
+            good = sign_request(key, eid, stamp, body)
         if not hmac.compare_digest(good.encode(), sign.encode()):
             return None
         with self.cond:
@@ -119,13 +131,18 @@ class EspHub:
                                                and isinstance(path, str) and PATH.fullmatch(path)):
                 continue
             # Chuc nang them do mach tu bao: loai (den, quat...), muc 0-100, so nac.
-            look, level, steps = c.get("type"), c.get("level"), c.get("steps")
+            look, level, steps, labels = c.get("type"), c.get("level"), c.get("steps"), c.get("labels")
             if not (c["kind"] == "switch" and type(level) is int and 0 <= level <= 100):
                 level = None
+            if level is None or type(steps) is not int or not 2 <= steps <= 8:
+                steps = None
+            if not (steps and isinstance(labels, list) and len(labels) == steps
+                    and all(isinstance(x, str) and 0 < len(x.strip()) <= 16 for x in labels)):
+                labels = None
             out[cid] = {"kind": c["kind"], "state": state[:40], "name": name.strip()[:40], "port": port, "path": path,
                         "push": c["kind"] == "camera" and c.get("push") is True,
                         "look": look if isinstance(look, str) and TYPE.fullmatch(look) else "", "level": level,
-                        "steps": steps if level is not None and type(steps) is int and 2 <= steps <= 5 else None}
+                        "steps": steps, "labels": json.dumps([x.strip() for x in labels], ensure_ascii=False) if labels else None}
         return out
 
     def sync(self, eid, body, ip):
@@ -143,27 +160,47 @@ class EspHub:
                              name, c["kind"], row["room"], c["state"], eid, cid)
                 self.app.run("UPDATE devices SET state=?, kind=? WHERE esp=? AND ch=? AND (state<>? OR kind<>?)",
                              c["state"], c["kind"], eid, cid, c["state"], c["kind"])
-                self.app.run("INSERT INTO features(device_id,look,level,steps) SELECT id,?,?,? FROM devices WHERE esp=? AND ch=? "
-                             "ON CONFLICT(device_id) DO UPDATE SET look=excluded.look, level=excluded.level, steps=excluded.steps "
-                             "WHERE look IS NOT excluded.look OR level IS NOT excluded.level OR steps IS NOT excluded.steps",
-                             c["look"], c["level"], c["steps"], eid, cid)
+                self.app.run("INSERT INTO features(device_id,look,level,steps,labels) SELECT id,?,?,?,? FROM devices WHERE esp=? AND ch=? "
+                             "ON CONFLICT(device_id) DO UPDATE SET look=excluded.look, level=excluded.level, steps=excluded.steps, labels=excluded.labels "
+                             "WHERE look IS NOT excluded.look OR level IS NOT excluded.level OR steps IS NOT excluded.steps "
+                             "OR labels IS NOT excluded.labels",
+                             c["look"], c["level"], c["steps"], c["labels"], eid, cid)
+        self.app.updates.reported(eid, fw)
+        target = body.get("ota")
         with self.cond:
             live = self._get(eid)
             live.seen, live.ip, live.channels = time.monotonic(), ip, channels
+            live.target = target if isinstance(target, str) and TARGET.fullmatch(target) else ""
             live.turn += 1
             turn = live.turn
             self.cond.notify_all()
             if body.get("wait") is True:
-                self.cond.wait_for(lambda: live.want or live.viewing() or live.turn != turn or self.live.get(eid) is not live, HOLD)
+                self.cond.wait_for(lambda: live.want or live.viewing() or self.app.updates.waiting(eid) or live.turn != turn or self.live.get(eid) is not live, HOLD)
             # Lenh chi giao mot lan, cho lan goi moi nhat.
             commands = dict(live.want) if live.turn == turn else {}
             if commands:
                 live.want.clear()
             view = live.viewing()
+            update = self.app.updates.offer(eid) if live.turn == turn and not commands else None
         key = key_bytes(row["key"])
         return {"time": now_ms(), "set": {k: v for k, v in commands.items() if type(v) is bool},
                 "lvl": {k: v for k, v in commands.items() if type(v) is int},
-                "name": row["name"], "cam": camera_token(key), "view": view}
+                "name": row["name"], "cam": camera_token(key), "view": view, **({"ota": update} if update else {})}
+
+    def target(self, eid):
+        with self.cond:
+            live = self.live.get(eid)
+            return live.target if live else ""
+
+    def alive(self, eid):
+        """Mach dang tai firmware thi khong goi /esp/sync, nhung van con song."""
+        with self.cond:
+            if eid in self.live:
+                self.live[eid].seen = time.monotonic()
+
+    def wake(self):
+        with self.cond:
+            self.cond.notify_all()
 
     def online(self, eid, channel=None):
         with self.cond:

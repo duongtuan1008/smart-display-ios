@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import camera
 import camera_gia_lap
+import cap_nhat
 import esp
 import lich_su
 import sql_nha
@@ -58,7 +59,7 @@ CREATE TABLE IF NOT EXISTS grants(
   control INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, device_id));
 CREATE TABLE IF NOT EXISTS features(
   device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
-  look TEXT NOT NULL DEFAULT '', level INTEGER, steps INTEGER, hidden INTEGER NOT NULL DEFAULT 0);
+  look TEXT NOT NULL DEFAULT '', level INTEGER, steps INTEGER, hidden INTEGER NOT NULL DEFAULT 0, labels TEXT);
 CREATE TABLE IF NOT EXISTS log(
   id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL);
 """
@@ -114,6 +115,9 @@ class App:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        if "labels" not in [c["name"] for c in self.db.execute("PRAGMA table_info(features)")]:
+            self.db.execute("ALTER TABLE features ADD COLUMN labels TEXT")
+        self.updates = cap_nhat.Updates(os.path.join(os.path.dirname(os.path.abspath(db_path)), "firmware"))
         self.fails = {}
         self.sim = camera_gia_lap.start(sim_port)
         self.sim_base = "http://127.0.0.1:%d" % self.sim.server_address[1]
@@ -389,7 +393,7 @@ def api_devices(app, h, user, body):
                 item["resting"] = app.esp.resting(d["esp"], d["ch"])
             f = app.one("SELECT * FROM features WHERE device_id=?", d["id"])
             if f:
-                item.update(look=f["look"], level=f["level"], steps=f["steps"])
+                item.update(look=f["look"], level=f["level"], steps=f["steps"], labels=json.loads(f["labels"]) if f["labels"] else None)
             if d["kind"] == "sensor":
                 limit = app.one("SELECT low, high FROM limits WHERE device_id=?", d["id"])
                 item.update(low=limit and limit["low"], high=limit and limit["high"])
@@ -534,7 +538,8 @@ def api_esps(app, h, user, body):
         features = [{"id": d["id"], "name": d["name"], "room": d["room"], "kind": d["kind"], "look": d["look"] or "",
                      "state": d["state"], "shown": not d["hidden"]} for d in rows]
         out.append({"id": e["id"], "name": e["name"], "room": e["room"], "fw": e["fw"], "seen": e["seen"],
-                    "online": app.esp.online(e["id"]), "ip": app.esp.ip(e["id"]), "devices": devices, "features": features})
+                    "online": app.esp.online(e["id"]), "ip": app.esp.ip(e["id"]),
+                    "update": app.updates.view(e["id"], app.esp.target(e["id"]), e["fw"]), "devices": devices, "features": features})
     return {"esps": out}
 
 
@@ -570,6 +575,19 @@ def api_esp_edit(app, h, user, body, eid):
     app.run("UPDATE devices SET name=? WHERE esp=? AND name=?", name, eid, e["name"])
     app.run("UPDATE devices SET room=? WHERE esp=? AND room=?", room, eid, e["room"])
     app.log(user["name"], "đổi tên mạch %s thành %s" % (e["name"], name))
+    return {}
+
+
+def api_esp_update(app, h, user, body, eid):
+    e = one_esp(app, user, eid)
+    if not app.esp.online(eid):
+        raise ApiError(503, "Mạch đang mất kết nối nên chưa cập nhật được.")
+    target = app.esp.target(eid)
+    if not target:
+        raise ApiError(400, "Firmware trên mạch chưa hỗ trợ cập nhật từ xa. Nạp bản mới qua dây USB một lần.")
+    if not app.updates.start(eid, target, app.esp.wake):
+        raise ApiError(503, "Chưa có bản mới, hoặc máy chủ chưa đọc được danh sách bản mới. Thử lại sau ít phút.")
+    app.log(user["name"], "cập nhật firmware cho " + e["name"])
     return {}
 
 
@@ -685,6 +703,7 @@ ROUTES = [
     ("POST", r"/api/esps", api_esp_pair, True),
     ("POST", r"/api/esps/([a-z]{2,4}-[0-9a-f]{12})", api_esp_edit, True),
     ("POST", r"/api/esps/([a-z]{2,4}-[0-9a-f]{12})/delete", api_esp_delete, True),
+    ("POST", r"/api/esps/([a-z]{2,4}-[0-9a-f]{12})/update", api_esp_update, True),
     ("GET", r"/api/users", api_users, True),
     ("POST", r"/api/users", api_user_add, True),
     ("POST", r"/api/users/(\d{1,9})", api_user_edit, True),
@@ -742,6 +761,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.esp_sync()
             if method == "POST" and url.path == "/esp/frame":
                 return self.esp_frame()
+            if method == "GET" and url.path == "/esp/ota":
+                return self.esp_ota()
             body = self.read_body() if method == "POST" else {}
             user = self.app.user_for(self.token())
             frame = re.fullmatch(r"/api/cameras/(\d{1,9})/frame", url.path)
@@ -771,6 +792,23 @@ class Handler(BaseHTTPRequestHandler):
         body = self.parse(data)
         out = json.dumps(self.app.esp.sync(eid, body, self.client_ip()), ensure_ascii=False).encode()
         self.send(200, out, headers=[("X-Nha-Sign", esp.sign_reply(key, stamp, out))])
+
+    def esp_ota(self):
+        """Mach tai firmware ma chu nha vua bam cap nhat. SHA-256 da nam trong tra loi co chu ky cua /esp/sync."""
+        eid, stamp, sha = (self.headers.get(k, "") for k in ("X-Nha-Id", "X-Nha-Time", "X-Nha-Sha"))
+        if not self.app.esp.verify(eid, stamp, self.headers.get("X-Nha-Sign", ""), b"", ota=sha):
+            raise ApiError(401, "Khóa của mạch không đúng.", time=esp.now_ms())
+        found = self.app.updates.chunks(eid, sha)
+        if not found:
+            raise ApiError(404, "Không có bản firmware này.")
+        size, parts = found
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        for part in parts:
+            self.wfile.write(part)
+            self.app.esp.alive(eid)
 
     def esp_frame(self):
         """Mach o mang khac tu gui hinh camera len. Than rong: mach cho den khi co nguoi xem."""

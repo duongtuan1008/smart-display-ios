@@ -10,7 +10,8 @@
 
   Arduino IDE: gói "esp32" của Espressif bản 3.3.13 (bản 4.0 đổi thư viện Bluetooth, chưa dùng được), thư viện "ArduinoJson" bản 7.
   Lỗi "BLEServer has no member named disconnect": chuyển thư mục ESP32_BLE_Arduino ra khỏi Documents/Arduino/libraries, gói esp32 đã có sẵn Bluetooth.
-  Công cụ > Partition Scheme: chọn "Huge APP (3MB No OTA)".
+  Công cụ > Partition Scheme: chọn loại có OTA để cập nhật từ xa trong app. ESP32-S3 N16R8: "16M Flash (3MB APP/9.9MB FATFS)".
+  ESP32-CAM: "Huge APP (3MB No OTA)" vẫn chạy nhưng không cập nhật từ xa được, nên dùng file nạp sẵn (chia vùng theo phan-vung-cam.csv).
 */
 
 // ====== CHỌN LOẠI MẠCH ======
@@ -24,9 +25,11 @@
 #include <WiFi.h>
 #include <NetworkClientSecure.h>
 #include <esp_mac.h>
+#include <esp_ota_ops.h>
 #include <esp_random.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <psa/crypto.h>
 #include <mbedtls/base64.h>
 #if ESP_ARDUINO_VERSION_MAJOR != 3
 #error "Cài gói esp32 bản 3.3.13: Công cụ > Board > Boards Manager > esp32 > chọn 3.3.13"
@@ -61,14 +64,15 @@
 #endif
 #endif
 
-#define FW_VERSION "1.5"
+#define FW_VERSION "1.6"
 
 // ====== CHỨC NĂNG CỦA MẠCH ======
 // Mạch tự báo các dòng dưới đây cho máy chủ, app tự hiện đúng nút cho từng loại. Sửa cho đúng mạch của bạn:
 //   mã, loại ("switch" hoặc "lock"), kiểu ("light" đèn, "fan" quạt, "pump" bơm, "plug" ổ cắm), tên, chân GPIO, kích mức thấp?,
-//   chỉnh mức: 0 = chỉ bật tắt, 1 = thanh trượt độ sáng, 3 = ba nấc Thấp/Trung bình/Cao.
+//   chỉnh mức: 0 = chỉ bật tắt, 1 = thanh trượt độ sáng, 2 đến 8 = số chế độ (nấc),
+//   đang bật?, mức lúc đầu, tên từng chế độ cách nhau bằng dấu phẩy (bỏ trống thì app tự đặt tên).
 // Chỉ đặt chỉnh mức khi chân đó nối MOSFET hoặc mạch công suất nhận PWM. Rơ-le thì để 0.
-struct Output { const char *id, *kind, *look, *name; int pin; bool activeLow; uint8_t adjust; volatile bool on; volatile uint8_t level; };
+struct Output { const char *id, *kind, *look, *name; int pin; bool activeLow; uint8_t adjust; volatile bool on; volatile uint8_t level; const char *labels = nullptr; };
 #if BOARD == 1
 #define TYPE "rl"
 #if CONFIG_IDF_TARGET_ESP32
@@ -89,7 +93,7 @@ Output outputs[] = {{"r1", "switch", "light", "Công tắc 1", 18, true, 0, fals
 #if FAN == 2
 Output outputs[] = {{"fan", "switch", "fan", "Quạt", FAN_PIN, true, 0, false, 100}};
 #else
-Output outputs[] = {{"fan", "switch", "fan", "Quạt", FAN_PIN, false, 3, false, 67}};
+Output outputs[] = {{"fan", "switch", "fan", "Quạt", FAN_PIN, false, 3, false, 67, "Nhẹ,Vừa,Mạnh"}};
 #endif
 #if FAN == 3
 #define PWM_HZ 25000
@@ -124,6 +128,21 @@ Output outputs[] = {{"flash", "switch", "light", "Đèn flash", 4, false, 1, fal
 #define PWM_HZ 5000
 #endif
 #define HAS_CAMERA (BOARD == 2 || BOARD == 3)
+
+// Tên bản firmware trong danh sách cập nhật từ xa. Rỗng = mạch tự sửa, không có bản phát hành.
+#if BOARD == 4
+#define OTA_TARGET (FAN == 1 ? "quat-s3-dc" : FAN == 2 ? "quat-s3-220v" : "quat-s3-pc")
+#elif BOARD == 3
+#define OTA_TARGET "esp32s3cam"
+#elif BOARD == 2
+#define OTA_TARGET "esp32cam"
+#elif CONFIG_IDF_TARGET_ESP32
+#define OTA_TARGET "role-esp32"
+#elif CONFIG_IDF_TARGET_ESP32C6
+#define OTA_TARGET "role-esp32c6"
+#else
+#define OTA_TARGET ""
+#endif
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
@@ -207,11 +226,12 @@ bool sendRequest(Client &c, const String &host, const char *method, const char *
 volatile bool changed = false;  // vừa bấm nút trên mạch, cần báo máy chủ ngay
 bool cutShort = false;          // bỏ dở lần chờ lệnh để báo trạng thái mới
 
-// Trả về mã HTTP, hoặc -1 nếu trả lời dở dang.
-int readReply(Client &c, String &reply, String &replySign, uint32_t waitMs) {
+// Đọc dòng trạng thái và các tiêu đề. Trả về mã HTTP, hoặc -1 nếu trả lời dở dang.
+int readHead(Client &c, int &length, String &replySign, uint32_t waitMs) {
   int64_t end = upMs() + waitMs;
   String line;
-  int code = 0, length = -1;
+  int code = 0;
+  length = -1;
   while (true) {  // dòng trạng thái và các tiêu đề
     int b = c.read();
     if (b < 0) {
@@ -237,6 +257,13 @@ int readReply(Client &c, String &reply, String &replySign, uint32_t waitMs) {
     }
     line = "";
   }
+  return code;
+}
+
+int readReply(Client &c, String &reply, String &replySign, uint32_t waitMs) {
+  int64_t end = upMs() + waitMs;
+  int length, code = readHead(c, length, replySign, waitMs);
+  if (code < 0) return -1;
   if (length < 0 || length > 4096) return -1;
   reply = "";
   reply.reserve(length);
@@ -592,10 +619,23 @@ void startStream() {
 // ---------- Nói chuyện với máy chủ ----------
 bool cameraOk = false;
 
+// ---------- Cập nhật từ xa ----------
+extern "C" bool verifyRollbackLater() { return true; }  // chỉ giữ bản mới khi nó nối được máy chủ, xem keepOrRevert
+
+String otaVersion, otaSha;
+uint32_t otaSize = 0;
+
+// Vùng nhớ cho bản mới, hoặc null nếu mạch được nạp kiểu chia vùng không có chỗ cập nhật.
+const esp_partition_t *otaSlot() {
+  const esp_partition_t *next = esp_ota_get_next_update_partition(nullptr);
+  return OTA_TARGET[0] && next && next != esp_ota_get_running_partition() ? next : nullptr;
+}
+
 String statusBody(bool wait) {
   JsonDocument d;
   d["fw"] = FW_VERSION;
   d["wait"] = wait;
+  if (otaSlot()) d["ota"] = OTA_TARGET;
   JsonArray ch = d["ch"].to<JsonArray>();
 #if HAS_CAMERA
   if (cameraOk) {
@@ -612,6 +652,11 @@ String statusBody(bool wait) {
     if (r.look[0]) o["type"] = r.look;
     if (r.adjust) o["level"] = r.level;
     if (r.adjust > 1) o["steps"] = r.adjust;
+    if (r.adjust > 1 && r.labels) {
+      JsonArray names = o["labels"].to<JsonArray>();
+      String all = String(r.labels) + ",";
+      for (int at = 0, end; (end = all.indexOf(',', at)) >= 0; at = end + 1) names.add(all.substring(at, end));
+    }
   }
 #endif
 #if !HAS_CAMERA
@@ -713,6 +758,9 @@ bool syncOnce(bool wait) {
   }
   if (code != 200 || !same(sig, sign("r|" + stamp + "|" + sha256(reply))) || deserializeJson(d, reply)) return false;
   heard = true;
+  otaVersion = d["ota"]["ver"] | "";
+  otaSha = d["ota"]["sha"] | "";
+  otaSize = d["ota"]["size"] | 0;
   for (JsonVariant v : d["view"].as<JsonArray>()) watched = watched || v == "cam";
   strlcpy(camToken, d["cam"] | "", sizeof camToken);
 #if HAS_OUTPUTS
@@ -773,10 +821,73 @@ bool pushFrames() {
 }
 #endif
 
+// Tải và ghi bản mới. SHA-256 nằm trong trả lời đã ký của máy chủ, sai một byte là bỏ.
+bool updateFirmware() {
+  const esp_partition_t *slot = otaSlot();
+  if (!slot || !otaSize || otaSize > slot->size || otaSha.length() != 64) return false;
+  Serial.printf("Đang cập nhật lên bản %s...\n", otaVersion.c_str());
+  String host, sig, stamp = String((long long)nextStamp());
+  int port, length = -1;
+  splitUrl(viaRemote ? remoteUrl : serverUrl, host, port);
+  WiFiClient plain;
+  if (viaRemote ? !openTls(host, port) : !plain.connect(host.c_str(), port, 5000)) return false;
+  Client &c = viaRemote ? *(Client *)tls : *(Client *)&plain;
+  String head = "X-Nha-Id: " + devId + "\r\nX-Nha-Time: " + stamp + "\r\nX-Nha-Sha: " + otaSha + "\r\nX-Nha-Sign: " +
+                sign("o|" + devId + "|" + stamp + "|" + otaSha) + "\r\n";
+  changed = false;
+  if (!sendRequest(c, host, "GET", "/esp/ota", head, "", nullptr, 0) || readHead(c, length, sig, 15000) != 200 || length != (int)otaSize) return false;
+
+  esp_ota_handle_t handle;
+  if (esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK) return false;
+  psa_hash_operation_t hash = PSA_HASH_OPERATION_INIT;
+  psa_hash_setup(&hash, PSA_ALG_SHA_256);
+  static uint8_t buf[2048];
+  uint32_t got = 0;
+  int64_t last = upMs();
+  bool ok = true;
+  while (ok && got < otaSize) {
+    int n = c.available() ? c.read(buf, min((uint32_t)sizeof buf, otaSize - got)) : 0;
+    if (n > 0) {
+      ok = psa_hash_update(&hash, buf, n) == PSA_SUCCESS && esp_ota_write(handle, buf, n) == ESP_OK;
+      got += n;
+      last = upMs();
+    } else {
+      ok = upMs() - last < 30000 && c.connected();
+      delay(5);
+    }
+  }
+  uint8_t sum[32];
+  size_t len = 0;
+  ok = ok && psa_hash_finish(&hash, sum, sizeof sum, &len) == PSA_SUCCESS && same(hex(sum, 32), otaSha);
+  psa_hash_abort(&hash);
+  if (!ok) {
+    esp_ota_abort(handle);
+    return false;
+  }
+  return esp_ota_end(handle) == ESP_OK && esp_ota_set_boot_partition(slot) == ESP_OK;
+}
+
+// Bản vừa cập nhật mà 5 phút không nối được máy chủ thì quay về bản cũ.
+void keepOrRevert(bool ok) {
+  static bool settled = false;
+  if (settled || (!ok && upMs() < 300000)) return;
+  settled = true;
+  esp_ota_img_states_t state;
+  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) != ESP_OK || state != ESP_OTA_IMG_PENDING_VERIFY) return;
+  if (ok) {
+    esp_ota_mark_app_valid_cancel_rollback();
+    Serial.println("Bản mới chạy tốt.");
+  } else {
+    Serial.println("Bản mới không nối được máy chủ, quay về bản cũ.");
+    esp_ota_mark_app_invalid_rollback_and_reboot();
+  }
+}
+
 void syncTask(void *) {
   bool ok = false;
   int64_t remoteSince = 0;
   while (true) {
+    keepOrRevert(ok);
     if (WiFi.status() != WL_CONNECTED) { ok = false; delay(500); continue; }
     bool was = ok;
 #if !HAS_CAMERA
@@ -784,6 +895,14 @@ void syncTask(void *) {
 #endif
     ok = syncOnce(ok);  // lần đầu báo ngay, sau đó giữ kết nối để chờ lệnh
     if (ok != was) Serial.println(ok ? "Đã nối máy chủ nhà." : "Chưa nối được máy chủ (hoặc chưa thêm mạch vào app).");
+    if (ok && otaSize) {
+      bool done = updateFirmware();
+      otaSize = 0;
+      dropTls();
+      Serial.println(done ? "Đã ghi bản mới, khởi động lại." : "Cập nhật không xong, vẫn dùng bản cũ.");
+      if (done) { delay(500); ESP.restart(); }
+      continue;
+    }
 #if HAS_CAMERA
     if (ok && watched && viaRemote && cameraOk) { ok = pushFrames(); continue; }
 #endif

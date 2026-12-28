@@ -19,13 +19,13 @@ jobs:
       matrix:
         core: ["3.3.0", "3.3.13"]
         target:
-          - {name: esp32cam, fqbn: "esp32:esp32:esp32cam", board: 2}
-          - {name: esp32s3cam, fqbn: "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=huge_app", board: 3}
-          - {name: role-esp32, fqbn: "esp32:esp32:esp32:PartitionScheme=huge_app", board: 1}
-          - {name: role-esp32c6, fqbn: "esp32:esp32:esp32c6:PartitionScheme=huge_app", board: 1}
-          - {name: quat-s3-dc, fqbn: "esp32:esp32:esp32s3:PartitionScheme=huge_app", board: "4 -DFAN=1"}
-          - {name: quat-s3-220v, fqbn: "esp32:esp32:esp32s3:PartitionScheme=huge_app", board: "4 -DFAN=2"}
-          - {name: quat-s3-pc, fqbn: "esp32:esp32:esp32s3:PartitionScheme=huge_app", board: "4 -DFAN=3"}
+          - {name: esp32cam, fqbn: "esp32:esp32:esp32cam", board: 2, partitions: phan-vung-cam, max: 2031616}
+          - {name: esp32s3cam, fqbn: "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB", board: 3}
+          - {name: role-esp32, fqbn: "esp32:esp32:esp32:PartitionScheme=min_spiffs", board: 1}
+          - {name: role-esp32c6, fqbn: "esp32:esp32:esp32c6:PartitionScheme=min_spiffs", board: 1}
+          - {name: quat-s3-dc, fqbn: "esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB", board: "4 -DFAN=1"}
+          - {name: quat-s3-220v, fqbn: "esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB", board: "4 -DFAN=2"}
+          - {name: quat-s3-pc, fqbn: "esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB", board: "4 -DFAN=3"}
     name: ${{ matrix.target.name }} (core ${{ matrix.core }})
     steps:
       - uses: actions/checkout@v4
@@ -35,13 +35,20 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@${{ matrix.core }}
           arduino-cli lib install ArduinoJson@7
-          arduino-cli compile --warnings default --fqbn "${{ matrix.target.fqbn }}" --build-property "compiler.cpp.extra_flags=-DBOARD=${{ matrix.target.board }}" --output-dir out esp-nha
+          EXTRA=()
+          if [ -n "${{ matrix.target.partitions }}" ]; then
+            cp "esp-nha/${{ matrix.target.partitions }}.csv" esp-nha/partitions.csv
+            EXTRA=(--build-property "upload.maximum_size=${{ matrix.target.max }}")
+          fi
+          arduino-cli compile "${EXTRA[@]}" --warnings default --fqbn "${{ matrix.target.fqbn }}" --build-property "compiler.cpp.extra_flags=-DBOARD=${{ matrix.target.board }}" --output-dir out esp-nha
       # File gộp, nạp thẳng vào địa chỉ 0x0
       - uses: actions/upload-artifact@v4
         if: matrix.core == '3.3.13'
         with:
           name: ${{ matrix.target.name }}
-          path: out/*.merged.bin
+          path: |
+            out/*.merged.bin
+            out/*.ino.bin
           if-no-files-found: error
   phat-hanh:
     needs: [crypto, esp]
@@ -52,10 +59,19 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {path: out}
       - run: |
           mkdir bin
-          for d in out/*/; do cp "$d"*.merged.bin "bin/$(basename "$d").bin"; done
+          VER=$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' esp-nha/esp-nha.ino)
+          for d in out/*/; do
+            t=$(basename "$d")
+            cp "$d"*.merged.bin "bin/$t.bin"
+            cp "$d"*.ino.bin "bin/$t-ota.bin"
+            jq -n --arg t "$t" --arg v "$VER" --arg h "$(sha256sum "bin/$t-ota.bin" | cut -d' ' -f1)" --argjson s "$(stat -c %s "bin/$t-ota.bin")" \
+              '{($t): {ver: $v, size: $s, sha256: $h}}'
+          done | jq -s add > bin/ota.json
+          cat bin/ota.json
           gh release view esp-nha-latest >/dev/null 2>&1 || gh release create esp-nha-latest --prerelease --target "$GITHUB_SHA" --title "Firmware ESP nhà" --notes "File gộp, nạp vào địa chỉ 0x0. Tự tạo từ nhánh $GITHUB_REF_NAME."
-          gh release upload esp-nha-latest bin/*.bin --clobber
+          gh release upload esp-nha-latest bin/*.bin --clobber && gh release upload esp-nha-latest bin/ota.json --clobber
