@@ -115,7 +115,7 @@ struct NhaEspEditView: View {
                     Text("Mạch đang mất kết nối. Hãy kiểm tra nguồn và WiFi trong nhà.")
                 } footer: {
                     Text("Bluetooth chỉ dùng một lần khi ghép. Nếu đã đổi WiFi, hãy cài lại mạch rồi thêm lại trong app: "
-                         + (esp.id.hasPrefix("cam-") ? "giữ nút BOOT 8 giây, riêng ESP32-CAM thì rút, cắm nguồn 5 lần liên tiếp." : "giữ nút BOOT 8 giây."))
+                         + (esp.id.hasPrefix("cam-") ? "giữ nút BOOT 8 giây, riêng ESP32-CAM thì rút, cắm nguồn 5 lần liên tiếp." : esp.id.hasPrefix("sd-") ? "rút, cắm nguồn 5 lần liên tiếp, mỗi lần rút khi logo vừa hiện." : "giữ nút BOOT 8 giây."))
                 }
             }
             Section("Thông tin") {
