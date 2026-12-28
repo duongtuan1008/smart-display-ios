@@ -169,6 +169,7 @@ class EspHub:
         name = sql_nha.NOT_PEOPLE[who]
         what = "%s %s" % (verb, d["name"]) if flipped else "chỉnh %s mức %d%%" % (d["name"], level)
         self.app.log(name, "%s (%s)" % (what, d["room"]))
+        self.app.history.by(d["id"], name, on, level if moved else None)
         if flipped and not self.app.hidden(d["id"]):
             self.app.history.notice("system", d["id"], "%s: %s" % (name, what))
         if self.app.sql:

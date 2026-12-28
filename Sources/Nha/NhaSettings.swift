@@ -5,6 +5,7 @@ struct NhaSettingsView: View {
     var openWatch: () -> Void
     var add: () -> Void
     @AppStorage(Nha.darkKey) private var dark = false
+    @AppStorage(Nha.hideWatchKey) private var hideWatch = false
     @State private var page: Page?
     @State private var askOut = false
 
@@ -35,6 +36,7 @@ struct NhaSettingsView: View {
                             row("Lịch sử hoạt động", "clock.fill") { page = .log }
                         }
                         row("Đồng hồ S3", "applewatch", action: openWatch)
+                        if hideWatch { row("Hiện lại đồng hồ ở Trang chủ", "eye.fill") { hideWatch = false } }
                         row("Mật khẩu và xác thực 2 bước", "lock.fill") { page = .account }
                         Toggle(isOn: $dark) { label("Giao diện tối", dark ? "moon.fill" : "sun.max.fill") }
                             .tint(Nha.blue).frame(minHeight: 54)

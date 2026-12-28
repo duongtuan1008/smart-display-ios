@@ -16,6 +16,15 @@ struct NhaUser: Codable, Identifiable, Equatable {
     var roleName: String { role == "owner" ? "Chủ nhà" : role == "guest" ? "Khách" : "Người nhà" }
 }
 
+/// Một lần bật, tắt hoặc đổi chế độ.
+struct NhaEvent: Codable, Equatable {
+    var at: Double
+    var who: String
+    var on: Bool
+    /// Chỉ có khi lần đó đổi mức hoặc chế độ.
+    var level: Int?
+}
+
 struct NhaDevice: Codable, Identifiable, Equatable {
     var id: Int
     var name: String
@@ -45,13 +54,28 @@ struct NhaDevice: Codable, Identifiable, Equatable {
     var low: Double?
     var high: Double?
 
+    /// Lần bật tắt gần nhất, và số thiết bị nằm chung một mạch (tính cả thiết bị này).
+    var last: NhaEvent?
+    var mates: Int?
+
+    private func stepName(_ level: Int) -> String? {
+        guard let n = steps, n > 1 else { return nil }
+        return stepNames(n)[min(n, max(1, Int((Double(level * n) / 100).rounded()))) - 1]
+    }
+    func describe(_ e: NhaEvent) -> String {
+        if kind == "lock" { return e.on ? "khóa" : "mở khóa" }
+        guard e.on else { return "tắt" }
+        guard let l = e.level else { return "bật" }
+        return stepName(l).map { "chuyển sang " + $0 } ?? "chỉnh mức \(l)%"
+    }
+
     var isOn: Bool { state == "on" }
     var canSwitch: Bool { kind == "switch" || kind == "lock" }
     var stateText: String {
         if !online { return lost ? "Mất kết nối" : "Đang tắt" }
         switch kind {
         case "lock": return isOn ? "Đang khóa" : "Đang mở"
-        case "switch": return isOn ? "Đang bật" : "Đang tắt"
+        case "switch": return isOn ? "Đang bật" + (level.flatMap(stepName).map { " · " + $0 } ?? "") : "Đang tắt"
         default: return state
         }
     }
@@ -87,6 +111,7 @@ struct NhaIcon {
         default:
             if look == "light" || (look.isEmpty && n.contains("đèn")) { (symbol, color) = ("lightbulb.fill", Nha.amber) }
             else if look == "fan" || (look.isEmpty && n.contains("quạt")) { (symbol, color) = ("fanblades.fill", Nha.blue) }
+            else if look == "screen" { (symbol, color) = ("display", Nha.blue) }
             else if look == "pump" || (look.isEmpty && n.contains("bơm")) { (symbol, color) = ("drop.fill", Nha.blue) }
             else { (symbol, color) = ("powerplug.fill", Nha.blue) }
         }
@@ -156,7 +181,7 @@ struct NhaFeature: Codable, Identifiable, Equatable {
         case "camera": return "Camera"
         case "lock": return "Khóa cửa"
         case "sensor": return "Cảm biến · " + state
-        default: return ["light": "Đèn", "fan": "Quạt", "pump": "Máy bơm", "plug": "Ổ cắm"][look] ?? "Công tắc"
+        default: return ["light": "Đèn", "fan": "Quạt", "pump": "Máy bơm", "plug": "Ổ cắm", "screen": "Màn hình"][look] ?? "Công tắc"
         }
     }
     var icon: NhaIcon {

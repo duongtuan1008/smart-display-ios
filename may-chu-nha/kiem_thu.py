@@ -288,6 +288,23 @@ class Test(unittest.TestCase):
         a.on = False
         self.assertEqual(queue()[3:], [(1, "level 100"), (1, "off")])
         self.assertEqual([r["value"] for r in self.app.all("SELECT value FROM readings ORDER BY id")], [0, 33, 67, 0, 100, 0])
+        # Lich su rieng cua thiet bi, va dong moi nhat trong danh sach
+        lines = self.owner.call(url[:-4] + "/log")[1]["log"]
+        self.assertEqual([(x["who"], x["on"], x["level"]) for x in lines], [
+            ("chu", False, None), ("chu", True, 100), ("Mạch tự báo", False, None), ("Công tắc ngoài", True, 67), ("Nút trên mạch", True, 33)])
+        mine = [d for d in self.owner.call("/api/devices")[1]["devices"] if d["esp"]][0]
+        self.assertEqual((mine["last"], mine["mates"]), (lines[0], 1))
+        _, vy = self.add("vy")
+        self.assertEqual(vy.call(url[:-4] + "/log")[0], 404)
+        self.assertEqual(vy.call(url[:-4] + "/delete", {"board": True})[0], 403)
+        # An khoi man hinh, hien lai, roi go han ca mach
+        shown = lambda: [d["id"] for d in self.owner.call("/api/devices")[1]["devices"] if d["esp"]]
+        self.assertEqual(self.owner.call(url[:-4] + "/show", {"on": False})[0], 200)
+        self.assertEqual(shown(), [])
+        self.owner.call(url[:-4] + "/show", {"on": True})
+        self.assertEqual(self.owner.call(url[:-4] + "/delete", {})[0], 400)
+        self.assertEqual(self.owner.call(url[:-4] + "/delete", {"board": True})[0], 200)
+        self.assertEqual((shown(), self.owner.call("/api/esps")[1]["esps"]), ([], []))
 
     def test_offline_esp_never_acts_late(self):
         a = FakeEsp(self.port)

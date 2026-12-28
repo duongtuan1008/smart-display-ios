@@ -100,7 +100,9 @@ jobs:
           UDID=$(xcrun simctl list devices booted -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for l in d.values() for x in l))")
           export SIMCTL_CHILD_NHA_URL=http://localhost:8080 SIMCTL_CHILD_NHA_USER=chunha SIMCTL_CHILD_NHA_PASS=$PASS
           curl -sf localhost:8080/api/esps -H "Authorization: Bearer $TOKEN" || true; sleep 3
-          for PAGE in welcome login home dark control stats notices settings add devices esp camera; do
+          FAN=$(curl -sf localhost:8080/api/devices -H "Authorization: Bearer $TOKEN" | python3 -c "import json,sys;print(next(d['id'] for d in json.load(sys.stdin)['devices'] if d.get('look')=='fan'))")
+          for B in '{"on":true}' '{"level":67}'; do curl -s localhost:8080/api/devices/$FAN/set -H "Authorization: Bearer $TOKEN" -d "$B"; done
+          for PAGE in welcome login home dark edit control stats notices settings add devices esp camera; do
             xcrun simctl terminate "$UDID" com.smartdisplay.watch || true
             SIMCTL_CHILD_NHA_PAGE=$PAGE xcrun simctl launch "$UDID" com.smartdisplay.watch -demo
             sleep 14

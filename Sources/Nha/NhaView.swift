@@ -152,6 +152,9 @@ struct NhaHomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var fullscreen: NhaDevice?
     @State private var control = ProcessInfo.processInfo.environment["NHA_PAGE"] == "control"
+    @State private var editing = ProcessInfo.processInfo.environment["NHA_PAGE"] == "edit"
+    @State private var remove: NhaDevice?
+    @AppStorage(Nha.hideWatchKey) private var hideWatch = false
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -176,6 +179,7 @@ struct NhaHomeView: View {
         }
         .navigationViewStyle(.stack)
         .fullScreenCover(item: $fullscreen) { NhaFullscreen(device: $0, store: store) }
+        .nhaRemove($remove, store)
         #if DEBUG
         .task {
             if ProcessInfo.processInfo.environment["NHA_PAGE"] == "camera" { fullscreen = store.devices.first { $0.kind == "camera" } }
@@ -226,29 +230,39 @@ struct NhaHomeView: View {
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(sensors) { d in
                     Button { tab = 1 } label: { NhaSensorTile(device: d) }.buttonStyle(.plain)
+                        .nhaMinus(editing, d.name) { remove = d }
                 }
             }
         }
         HStack {
             Text("Thiết bị của bạn").font(.title3.bold()).foregroundColor(Nha.text)
             Spacer()
-            if !switches.isEmpty {
+            if store.me?.isOwner == true {
+                Button(editing ? "Xong" : "Sửa") { withAnimation { editing.toggle() } }
+                    .font(.subheadline.weight(editing ? .semibold : .regular)).frame(minWidth: 44, minHeight: 44)
+            }
+            if !switches.isEmpty && !editing {
                 Button { control = true } label: {
                     HStack(spacing: 4) { Text("Xem tất cả"); Image(systemName: "chevron.right").font(.caption.bold()) }
                         .font(.subheadline).frame(minHeight: 44)
                 }
             }
         }
-        .padding(.bottom, switches.isEmpty ? 0 : -10)
+        .padding(.bottom, -10)
         LazyVGrid(columns: columns, spacing: 12) {
-            NhaWatchTile(open: openWatch)
-            ForEach(switches.prefix(7)) { d in NhaSwitchTile(device: d, store: store) { control = true } }
+            if !hideWatch {
+                NhaWatchTile(open: openWatch).nhaMinus(editing, "Đồng hồ S3") { withAnimation { hideWatch = true } }
+            }
+            ForEach(editing ? switches[...] : switches.prefix(7)) { d in
+                NhaSwitchTile(device: d, store: store) { control = true }.nhaMinus(editing, d.name) { remove = d }
+            }
         }
         if !cameras.isEmpty {
             Label("Camera an ninh", systemImage: "camera.fill").font(.title3.bold()).foregroundColor(Nha.text)
             ForEach(cameras) { d in
                 // Khi mở toàn màn hình thì dừng hình nhỏ để đỡ tốn 4G.
                 NhaCameraCard(device: d, store: store, paused: hidden || fullscreen != nil || scenePhase != .active) { fullscreen = d }
+                    .nhaMinus(editing, d.name) { remove = d }
             }
         }
         if store.me?.isOwner == true && !store.devices.isEmpty {
@@ -363,12 +377,14 @@ struct NhaWatchTile: View {
 struct NhaControlView: View {
     @ObservedObject var store: NhaStore
     @State private var unlock: NhaDevice?
+    @State private var remove: NhaDevice?
+    @State private var history: NhaDevice?
 
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
                 ForEach(store.devices.filter { $0.canSwitch }) { d in
-                    NhaControlCard(device: d, store: store) { unlock = d }
+                    NhaControlCard(device: d, store: store, askUnlock: { unlock = d }, askRemove: { remove = d }, showLog: { history = d })
                 }
             }
             .padding(16)
@@ -376,6 +392,8 @@ struct NhaControlView: View {
         .background(Nha.page.ignoresSafeArea())
         .safeAreaInset(edge: .top, spacing: 0) { NhaHeader(title: "Điều khiển thiết bị") }
         .navigationBarHidden(true)
+        .nhaRemove($remove, store)
+        .sheet(item: $history) { NhaDeviceLogView(store: store, device: $0) }
         .confirmationDialog("Mở \(unlock?.name ?? "")?", isPresented: Binding(get: { unlock != nil }, set: { if !$0 { unlock = nil } }), titleVisibility: .visible) {
             Button("Mở khóa", role: .destructive) {
                 if let d = unlock { Task { await store.toggle(d) } }
@@ -389,6 +407,8 @@ struct NhaControlCard: View {
     var device: NhaDevice
     @ObservedObject var store: NhaStore
     var askUnlock: () -> Void
+    var askRemove: () -> Void
+    var showLog: () -> Void
     @State private var level = 100.0
     @State private var sliding = false
     @State private var busy = false
@@ -410,7 +430,33 @@ struct NhaControlCard: View {
                 }
                 Spacer()
                 Text(device.room).font(.footnote).foregroundColor(Nha.dim)
+                Menu {
+                    Button(action: showLog) { Label("Lịch sử bật tắt", systemImage: "clock") }
+                    if store.me?.isOwner == true {
+                        Button(role: .destructive, action: askRemove) { Label("Xóa khỏi màn hình", systemImage: "trash") }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3).foregroundColor(Nha.dim).frame(width: 36, height: 44)
+                }
+                .accessibilityLabel("Thêm lựa chọn cho \(device.name)")
             }
+            controls.disabled(!live).opacity(live ? 1 : 0.6)
+            Button(action: showLog) {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock")
+                    Text(device.last.map { "\(nhaTime($0.at)) · \($0.who) \(device.describe($0))" } ?? "Lịch sử bật tắt").lineLimit(1).minimumScaleFactor(0.8)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
+                }
+                .font(.footnote).foregroundColor(Nha.dim).frame(minHeight: 36).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .nhaCard()
+    }
+
+    @ViewBuilder private var controls: some View {
+        VStack(spacing: 16) {
             if device.kind == "lock" {
                 NhaButton(device.isOn ? "Mở khóa" : "Khóa cửa", symbol: device.isOn ? "lock.open.fill" : "lock.fill") {
                     if device.isOn { askUnlock() } else { await store.toggle(device) }
@@ -433,9 +479,6 @@ struct NhaControlCard: View {
                 if let now = device.level { adjust(now) }
             }
         }
-        .nhaCard()
-        .disabled(!live)
-        .opacity(live ? 1 : 0.6)
     }
 
     @ViewBuilder private func adjust(_ now: Int) -> some View {

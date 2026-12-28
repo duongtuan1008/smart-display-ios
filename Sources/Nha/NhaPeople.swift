@@ -216,6 +216,97 @@ struct NhaLogView: View {
     }
 }
 
+/// Lịch sử bật, tắt, đổi chế độ của một thiết bị. Mở sẵn thì tự cập nhật.
+struct NhaDeviceLogView: View {
+    @ObservedObject var store: NhaStore
+    var device: NhaDevice
+    @Environment(\.dismiss) private var dismiss
+    @State private var lines: [NhaEvent] = []
+    @State private var note = "Đang tải…"
+    private struct Log: Decodable { var log: [NhaEvent] }
+
+    var body: some View {
+        NavigationView {
+            List {
+                if lines.isEmpty { Text(note).foregroundColor(.secondary) }
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, e in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Circle().fill(e.on ? Nha.green : Nha.dim).frame(width: 9, height: 9).accessibilityHidden(true)
+                        Text("**\(e.who)** \(device.describe(e))")
+                        Spacer()
+                        Text(nhaTime(e.at)).font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+            }
+            .navigationTitle(device.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Xong") { dismiss() } } }
+        }
+        .navigationViewStyle(.stack)
+        .nhaScheme()
+        .task {
+            while !Task.isCancelled {
+                do {
+                    let r: Log? = try await store.api?.get("devices/\(device.id)/log")
+                    lines = r?.log ?? []
+                    note = "Chưa có lần bật tắt nào."
+                } catch let e {
+                    note = (e as? NhaError)?.status == 404 ? "Máy chủ trên Raspberry Pi là bản cũ. Cập nhật máy chủ để xem lịch sử." : e.localizedDescription
+                }
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+            }
+        }
+    }
+}
+
+/// Hỏi rồi ẩn hoặc gỡ hẳn một thiết bị khỏi app.
+private struct NhaRemoveDialog: ViewModifier {
+    @ObservedObject var store: NhaStore
+    @Binding var device: NhaDevice?
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Xóa \(device?.name ?? "") khỏi màn hình?", isPresented: Binding(get: { device != nil }, set: { if !$0 { device = nil } }),
+                                   titleVisibility: .visible, presenting: device) { d in
+            if d.esp {
+                Button("Chỉ ẩn khỏi màn hình") { run("devices/\(d.id)/show", ["on": false]) }
+                Button((d.mates ?? 1) > 1 ? "Gỡ hẳn cả mạch (\(d.mates ?? 1) thiết bị)" : "Gỡ hẳn thiết bị", role: .destructive) {
+                    run("devices/\(d.id)/delete", ["board": true])
+                }
+            } else {
+                Button("Xóa thiết bị", role: .destructive) { run("devices/\(d.id)/delete", [:]) }
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: { d in
+            Text(d.esp ? "Thiết bị đã ẩn thì hiện lại được trong Cài đặt, Quản lý thiết bị. Gỡ hẳn thì xóa cả lịch sử và quyền đã cấp, muốn dùng lại phải ghép lại từ đầu."
+                 : "Quyền đã cấp cho thiết bị này cũng bị xóa.")
+        }
+    }
+
+    private func run(_ path: String, _ body: [String: Any]) {
+        Task {
+            await store.send(path, body)
+            try? await store.loadDevices()
+        }
+    }
+}
+
+extension View {
+    func nhaRemove(_ device: Binding<NhaDevice?>, _ store: NhaStore) -> some View { modifier(NhaRemoveDialog(store: store, device: device)) }
+
+    /// Nút dấu trừ ở góc khi đang sửa màn hình.
+    func nhaMinus(_ show: Bool, _ name: String, _ action: @escaping () -> Void) -> some View {
+        overlay(alignment: .topLeading) {
+            if show {
+                Button(action: action) {
+                    Image(systemName: "minus.circle.fill").font(.title2).symbolRenderingMode(.palette).foregroundStyle(.white, Nha.red)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Xóa \(name) khỏi màn hình")
+            }
+        }
+    }
+}
+
 struct NhaAccountView: View {
     @ObservedObject var store: NhaStore
     @Environment(\.dismiss) private var dismiss

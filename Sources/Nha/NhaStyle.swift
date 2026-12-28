@@ -26,6 +26,7 @@ enum Nha {
     static let header = LinearGradient(colors: [button, deep], startPoint: .top, endPoint: .bottom)
 
     static let darkKey = "nha.dark"
+    static let hideWatchKey = "nha.hideWatch"
 }
 
 private struct NhaScheme: ViewModifier {

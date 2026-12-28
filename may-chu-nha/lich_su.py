@@ -20,6 +20,10 @@ CREATE TABLE IF NOT EXISTS limits(
 CREATE TABLE IF NOT EXISTS notices(
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
   device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS switches(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL, who TEXT NOT NULL, state INTEGER NOT NULL, level INTEGER);
+CREATE INDEX IF NOT EXISTS switches_of ON switches(device_id, id);
 CREATE TABLE IF NOT EXISTS seen(
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, id INTEGER NOT NULL);
 """
@@ -71,6 +75,7 @@ class History:
             old = int(time.time()) - KEEP_DAYS * 86400
             app.run("DELETE FROM readings WHERE at<?", old)
             app.run("DELETE FROM notices WHERE at<?", old)
+            app.run("DELETE FROM switches WHERE at<?", old)
 
     def watch(self, d, online, clock):
         """Bao khi thiet bi mat ket noi va khi noi lai. Khong bao cho thiet bi chua noi lan nao tu luc may chu chay."""
@@ -108,6 +113,14 @@ class History:
         last = self.app.one("SELECT value FROM readings WHERE device_id=? ORDER BY id DESC LIMIT 1", device_id)
         if not last or last["value"] != value:
             self.app.run("INSERT INTO readings(device_id,at,value) VALUES(?,?,?)", device_id, int(time.time()), value)
+
+    def by(self, device_id, who, on, level=None):
+        """Ai vua bat, tat, doi muc: hien ngay duoi thiet bi trong app. `level` chi co khi vua doi muc."""
+        self.app.run("INSERT INTO switches(device_id,at,who,state,level) VALUES(?,?,?,?,?)", device_id, int(time.time()), who, int(on), level)
+
+    def recent(self, device_id, limit):
+        return [{"at": r["at"], "who": r["who"], "on": bool(r["state"]), "level": r["level"]} for r in self.app.all(
+            "SELECT * FROM switches WHERE device_id=? ORDER BY id DESC LIMIT ?", device_id, limit)]
 
     def stats(self, device, days):
         """So do gop theo tung khoang, moi khoang lay trung binh."""

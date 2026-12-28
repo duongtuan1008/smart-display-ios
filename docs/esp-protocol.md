@@ -55,7 +55,7 @@ Mạch luôn là bên gọi, nên không cần mở cổng nào trên router.
 ```
 
 - `ch` tối đa 16 kênh, `id` gồm chữ thường, số và `_`, tối đa 16 ký tự. `kind`: `switch`, `lock` (state `on` hoặc `off`; với khóa cửa, `on` là đang khóa), `sensor` (state là chữ hiện ra), `camera`. Mạch không có gì để điều khiển thì gửi `"ch":[]`.
-- Chức năng thêm, mạch tự báo và app tự hiện đúng nút: `type` là kiểu (`light`, `fan`, `pump`, `plug`…, chữ thường, tối đa 12). Kênh `switch` chỉnh được mức thì gửi `level` 0–100 là mức đang đặt; app hiện thanh trượt. Thêm `steps` 2–8 nếu chỉ có vài chế độ; app hiện nút từng chế độ, bấm nút i thì gửi mức `round(100*i/steps)`. Thêm `labels`, ví dụ `["Nhẹ","Vừa","Mạnh"]`, đúng `steps` tên, mỗi tên tối đa 16 ký tự, để app hiện tên thay cho số.
+- Chức năng thêm, mạch tự báo và app tự hiện đúng nút: `type` là kiểu (`light`, `fan`, `pump`, `plug`, `screen`…, chữ thường, tối đa 12). Kênh `switch` chỉnh được mức thì gửi `level` 0–100 là mức đang đặt; app hiện thanh trượt. Thêm `steps` 2–8 nếu chỉ có vài chế độ; app hiện nút từng chế độ, bấm nút i thì gửi mức `round(100*i/steps)`. Thêm `labels`, ví dụ `["Nhẹ","Vừa","Mạnh"]`, đúng `steps` tên, mỗi tên tối đa 16 ký tự, để app hiện tên thay cho số.
 - Người dùng bấm nút ngay trên mạch thì gửi `"by":"button"` (hoặc `"by":"switch"` nếu là công tắc ngoài nối vào mạch) trong kênh đó, tới khi máy chủ trả lời thành công. Máy chủ ghi lịch sử và SQL là "Nút trên mạch" hoặc "Công tắc ngoài". Trạng thái đổi mà không có `by` và không do lệnh từ app (ví dụ mạch khởi động lại) thì ghi là "Mạch tự báo".
 - `wait: true`: máy chủ giữ yêu cầu tối đa 20 giây để chờ lệnh. Đặt thời gian chờ phía mạch lớn hơn 25 giây.
 - Quá 45 giây không gọi thì app hiện "Mất kết nối".

@@ -397,9 +397,19 @@ def api_devices(app, h, user, body):
             if d["kind"] == "sensor":
                 limit = app.one("SELECT low, high FROM limits WHERE device_id=?", d["id"])
                 item.update(low=limit and limit["low"], high=limit and limit["high"])
+            if d["kind"] in ("switch", "lock"):
+                item["last"] = next(iter(app.history.recent(d["id"], 1)), None)
+            if d["esp"]:
+                item["mates"] = app.one("SELECT COUNT(*) AS n FROM devices WHERE esp=?", d["esp"])["n"]
             out.append(item)
     seen = app.one("SELECT id FROM seen WHERE user_id=?", user["id"])
     return {"devices": out, "unread": sum(n["id"] > (seen["id"] if seen else 0) for n in my_notices(app, user))}
+
+
+def api_device_log(app, h, user, body, device_id):
+    """Cac lan bat, tat, doi che do gan day cua mot thiet bi."""
+    app.device(user, device_id)
+    return {"log": app.history.recent(device_id, 100)}
 
 
 def my_notices(app, user):
@@ -463,6 +473,7 @@ def api_device_set(app, h, user, body, device_id):
         if not done:
             raise ApiError(503, "%s không phản hồi. Kiểm tra nguồn và WiFi của mạch." % d["name"])
         app.log(user["name"], "chỉnh %s mức %d%% (%s)" % (d["name"], level, d["room"]))
+        app.history.by(device_id, user["name"], True, level)
         return {"state": "on", "level": level}
     if d["kind"] not in ("switch", "lock") or type(body.get("on")) is not bool:
         raise ApiError(400, "Thiết bị này không bật tắt được.")
@@ -477,6 +488,7 @@ def api_device_set(app, h, user, body, device_id):
         app.run("UPDATE devices SET state=? WHERE id=?", "on" if on else "off", device_id)
     verb = ("khóa" if on else "mở khóa") if d["kind"] == "lock" else ("bật" if on else "tắt")
     app.log(user["name"], "%s %s (%s)" % (verb, d["name"], d["room"]))
+    app.history.by(device_id, user["name"], on)
     app.history.notice("system", device_id, "%s đã %s %s" % (user["name"], verb, d["name"]))
     return {"state": "on" if on else "off"}
 
@@ -495,7 +507,9 @@ def api_device_delete(app, h, user, body, device_id):
     need_owner(user)
     d = app.device(user, device_id)
     if d["esp"]:
-        raise ApiError(400, "Thiết bị này thuộc một mạch ESP. Hãy gỡ mạch đó trong mục Mạch ESP.")
+        if body.get("board") is not True:
+            raise ApiError(400, "Thiết bị này thuộc một mạch ESP. Hãy gỡ mạch đó trong mục Mạch ESP.")
+        return api_esp_delete(app, h, user, body, d["esp"])
     app.run("DELETE FROM devices WHERE id=?", device_id)
     app.log(user["name"], "xóa thiết bị " + d["name"])
     return {}
@@ -692,6 +706,7 @@ ROUTES = [
     ("GET", r"/api/devices", api_devices, True),
     ("POST", r"/api/devices/(\d{1,9})/set", api_device_set, True),
     ("POST", r"/api/devices/(\d{1,9})/delete", api_device_delete, True),
+    ("GET", r"/api/devices/(\d{1,9})/log", api_device_log, True),
     ("POST", r"/api/devices/(\d{1,9})", api_device_edit, True),
     ("POST", r"/api/devices/(\d{1,9})/show", api_device_show, True),
     ("POST", r"/api/devices/(\d{1,9})/limits", api_limits, True),
