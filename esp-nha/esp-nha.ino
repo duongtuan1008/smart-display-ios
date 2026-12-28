@@ -680,7 +680,7 @@ void buttonLoop() {
     f.level = f.level > 33 ? 100 : 67;
     setOutput(f, true);
   }
-  changed = true;
+  changed = !pairing;
 }
 #endif
 
