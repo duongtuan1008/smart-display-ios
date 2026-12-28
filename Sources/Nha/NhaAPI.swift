@@ -34,6 +34,13 @@ struct NhaDevice: Codable, Identifiable, Equatable {
     /// Mức 1–100 nếu mạch chỉnh được, và số nấc nếu chỉ có vài nấc.
     var level: Int?
     var steps: Int?
+    /// Tên từng nấc do mạch tự báo, ví dụ Nhẹ, Vừa, Mạnh.
+    var labels: [String]?
+    func stepNames(_ n: Int) -> [String] {
+        if let l = labels, l.count == n { return l }
+        if n == 3 { return ["Thấp", "Trung bình", "Cao"] }
+        return (1...n).map { String($0) }
+    }
     /// Ngưỡng cảnh báo của cảm biến.
     var low: Double?
     var high: Double?
@@ -97,6 +104,29 @@ struct NhaEsp: Codable, Identifiable {
     var ip: String?
     var devices: [String]
     var features: [NhaFeature]?
+
+    /// Cập nhật firmware từ xa.
+    struct Update: Codable, Equatable {
+        var can: Bool
+        var latest: String?
+        var new: Bool
+        var state: String?
+        var percent: Int
+        var text: String
+
+        var busy: Bool { ["tai", "cho", "giao", "gui", "khoi-dong"].contains(state ?? "") }
+        var stateText: String {
+            switch state {
+            case "tai": return "Máy chủ đang tải bản mới…"
+            case "cho", "giao": return "Đang chờ mạch bắt đầu…"
+            case "gui": return "Mạch đang tải \(percent)%"
+            case "khoi-dong": return "Mạch đang khởi động lại…"
+            case "xong": return "Đã cập nhật xong."
+            default: return text
+            }
+        }
+    }
+    var update: Update?
 
     static func typeName(_ id: String) -> String {
         switch id.split(separator: "-").first {

@@ -70,7 +70,10 @@ struct NhaSettingsView: View {
             Button("Hủy", role: .cancel) {}
         }
         #if DEBUG
-        .onAppear { if let p = Page(rawValue: ProcessInfo.processInfo.environment["NHA_PAGE"] ?? "") { page = p } }
+        .onAppear {
+            let name = ProcessInfo.processInfo.environment["NHA_PAGE"] ?? ""
+            if let p = Page(rawValue: name == "esp" ? "devices" : name) { page = p }
+        }
         #endif
     }
 

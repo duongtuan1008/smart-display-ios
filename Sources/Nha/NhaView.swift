@@ -441,12 +441,13 @@ struct NhaControlCard: View {
     @ViewBuilder private func adjust(_ now: Int) -> some View {
         if let n = device.steps, n > 1 {
             let current = device.isOn ? max(1, Int((Double(now * n) / 100).rounded())) : 0
-            HStack(spacing: 8) {
+            let names = device.stepNames(n)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: min(n, 4)), spacing: 8) {
                 ForEach(1..<(n + 1), id: \.self) { i in
                     Button {
                         Task { await store.setLevel(device, Int((Double(100 * i) / Double(n)).rounded())) }
                     } label: {
-                        Text(n == 3 ? ["Thấp", "Trung bình", "Cao"][i - 1] : "\(i)")
+                        Text(names[i - 1])
                             .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                             .foregroundColor(i == current ? .white : Nha.text)
                             .frame(maxWidth: .infinity, minHeight: 44)

@@ -30,7 +30,7 @@ def run(host, token, eid, name, room, channels):
                {"Authorization": "Bearer " + token}), flush=True)
     last = 0
     while True:
-        body = json.dumps({"fw": "1.0", "wait": True, "ch": channels}).encode()
+        body = json.dumps({"fw": "1.0", "wait": True, "ch": channels, **({"ota": "role-esp32"} if eid.startswith("rl-") else {})}).encode()
         last = max(last + 1, esp.now_ms())
         try:
             status, out = call(host, "/esp/sync", body, {
@@ -51,7 +51,8 @@ if __name__ == "__main__":
     where, who = urlparse(sys.argv[1]).netloc, sys.argv[2]
     for args in (("rl-" + os.urandom(6).hex(), "Phòng khách", "Phòng khách", [
         {"id": "den", "kind": "switch", "type": "light", "name": "Đèn phòng khách", "state": "on", "level": 70},
-        {"id": "quat", "kind": "switch", "type": "fan", "name": "Quạt phòng ngủ", "state": "off", "level": 66, "steps": 3},
+        {"id": "quat", "kind": "switch", "type": "fan", "name": "Quạt phòng ngủ", "state": "off", "level": 66, "steps": 3,
+         "labels": ["Nhẹ", "Vừa", "Mạnh"]},
         {"id": "khoa", "kind": "lock", "name": "Khóa cửa chính", "state": "on"}]),
                  ("sen-" + os.urandom(6).hex(), "Cảm biến", "Phòng khách", [
                      {"id": "t", "kind": "sensor", "name": "Nhiệt độ", "state": "24.5 °C"},

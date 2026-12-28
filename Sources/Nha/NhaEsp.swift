@@ -14,6 +14,11 @@ struct NhaEspListView: View {
     var body: some View {
         NavigationView {
             List {
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["NHA_PAGE"] == "esp", let e = esps.first(where: { $0.update?.can == true }) {
+                    NavigationLink(isActive: .constant(true)) { NhaEspEditView(store: store, esp: e, reload: load) } label: { Text(e.name) }
+                }
+                #endif
                 Section {
                     ForEach(esps) { e in
                         NavigationLink { NhaEspEditView(store: store, esp: e, reload: load) } label: { line(e) }
@@ -91,6 +96,8 @@ struct NhaEspEditView: View {
     @State private var error: String?
     @State private var askDelete = false
     @State private var features: [NhaFeature]?
+    @State private var update: NhaEsp.Update?
+    @State private var askUpdate = false
 
     private struct Esps: Decodable { var esps: [NhaEsp] }
 
@@ -108,6 +115,7 @@ struct NhaEspEditView: View {
                 info("Phiên bản", esp.fw.isEmpty ? "--" : esp.fw)
                 info("Địa chỉ trong nhà", esp.ip ?? "--")
             }
+            if let u = update ?? esp.update, u.can { updateSection(u) }
             if let f = features ?? esp.features, !f.isEmpty { NhaFeatureSection(store: store, features: f, reload: refresh) }
             Section {
                 Button("Gỡ mạch và thu hồi khóa", role: .destructive) { askDelete = true }
@@ -118,10 +126,54 @@ struct NhaEspEditView: View {
         .navigationTitle(esp.name)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if name.isEmpty { name = esp.name; room = esp.room } }
+        .task {
+            while !Task.isCancelled {
+                await refreshUpdate()
+                try? await Task.sleep(nanoseconds: (update?.busy == true ? 2 : 15) * 1_000_000_000)
+            }
+        }
         .confirmationDialog("Gỡ \(esp.name)?", isPresented: $askDelete, titleVisibility: .visible) {
             Button("Gỡ mạch", role: .destructive) { run("esps/\(esp.id)/delete", [:]) }
             Button("Hủy", role: .cancel) {}
         } message: { Text("Thiết bị của mạch này và quyền đã cấp cho nó sẽ bị xóa.") }
+    }
+
+    private func updateSection(_ u: NhaEsp.Update) -> some View {
+        Section {
+            if u.busy {
+                HStack(spacing: 12) {
+                    ProgressView()
+                    Text(u.stateText)
+                }
+            } else if u.new {
+                Button("Cập nhật lên bản \(u.latest ?? "")") { askUpdate = true }
+            } else {
+                Text(u.latest == nil ? "Chưa đọc được danh sách bản mới." : "Đang dùng bản mới nhất.").foregroundColor(.secondary)
+            }
+            if !u.busy, !u.stateText.isEmpty {
+                Text(u.stateText).font(.footnote).foregroundColor(u.state == "loi" ? Nha.red : .secondary)
+            }
+        } header: { Text("Cập nhật firmware") } footer: {
+            Text("Làm được từ bất cứ đâu, miễn là mạch đang nối mạng. Bản mới không chạy được thì mạch tự quay về bản cũ.")
+        }
+        .confirmationDialog("Cập nhật \(esp.name)?", isPresented: $askUpdate, titleVisibility: .visible) {
+            Button("Cập nhật") { startUpdate() }
+            Button("Hủy", role: .cancel) {}
+        } message: { Text("Mất vài phút. Mạch sẽ khởi động lại, thiết bị đang bật sẽ tắt. Đừng rút nguồn.") }
+    }
+
+    private func startUpdate() {
+        Task {
+            do {
+                _ = try await store.api?.raw("esps/\(esp.id)/update", [:])
+                error = nil
+            } catch let e { error = e.localizedDescription }
+            await refreshUpdate()
+        }
+    }
+
+    private func refreshUpdate() async {
+        if let r: Esps = try? await store.api?.get("esps") { update = r.esps.first { $0.id == esp.id }?.update }
     }
 
     private func info(_ a: String, _ b: String) -> some View {

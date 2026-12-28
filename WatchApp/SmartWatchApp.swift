@@ -109,7 +109,7 @@ struct WatchTabs: View {
         switch page {
         case "stats": tab = 1
         case "notices": tab = 2
-        case "settings", "people", "devices": tab = 4
+        case "settings", "people", "devices", "esp": tab = 4
         case "add": adding = true
         default: break
         }

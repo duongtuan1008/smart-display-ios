@@ -55,7 +55,7 @@ Mạch luôn là bên gọi, nên không cần mở cổng nào trên router.
 ```
 
 - `ch` tối đa 16 kênh, `id` gồm chữ thường, số và `_`, tối đa 16 ký tự. `kind`: `switch`, `lock` (state `on` hoặc `off`; với khóa cửa, `on` là đang khóa), `sensor` (state là chữ hiện ra), `camera`. Mạch không có gì để điều khiển thì gửi `"ch":[]`.
-- Chức năng thêm, mạch tự báo và app tự hiện đúng nút: `type` là kiểu (`light`, `fan`, `pump`, `plug`…, chữ thường, tối đa 12). Kênh `switch` chỉnh được mức thì gửi `level` 0–100 là mức đang đặt; app hiện thanh trượt. Thêm `steps` 2–5 nếu chỉ có vài nấc; app hiện nút từng nấc.
+- Chức năng thêm, mạch tự báo và app tự hiện đúng nút: `type` là kiểu (`light`, `fan`, `pump`, `plug`…, chữ thường, tối đa 12). Kênh `switch` chỉnh được mức thì gửi `level` 0–100 là mức đang đặt; app hiện thanh trượt. Thêm `steps` 2–8 nếu chỉ có vài chế độ; app hiện nút từng chế độ, bấm nút i thì gửi mức `round(100*i/steps)`. Thêm `labels`, ví dụ `["Nhẹ","Vừa","Mạnh"]`, đúng `steps` tên, mỗi tên tối đa 16 ký tự, để app hiện tên thay cho số.
 - `wait: true`: máy chủ giữ yêu cầu tối đa 20 giây để chờ lệnh. Đặt thời gian chờ phía mạch lớn hơn 25 giây.
 - Quá 45 giây không gọi thì app hiện "Mất kết nối".
 
@@ -69,6 +69,16 @@ Trả lời 200, kèm header `X-Nha-Sign` = hex HMAC-SHA256(key, `r|<X-Nha-Time 
 - `lvl`: đặt mức 1–100 và bật kênh đó. Báo lại đúng số vừa nhận trong `level`.
 - Làm xong lệnh thì gọi lại ngay với `state` mới. Máy chủ chờ tối đa 6 giây rồi báo app là mạch không phản hồi, và lệnh bị hủy chứ không chạy muộn.
 - `cam`: luồng MJPEG chỉ phục vụ yêu cầu có `?t=<cam>`.
+
+## Cập nhật firmware từ xa (OTA)
+Phía máy chủ: `may-chu-nha/cap_nhat.py`. Mẫu trên mạch: `updateFirmware` và `keepOrRevert` trong `esp-nha.ino`.
+
+1. Mạch có hai vùng chương trình thì gửi `"ota":"<tên bản>"` trong mọi `/esp/sync`, ví dụ `quat-s3-dc` (chữ thường, số, `-`, tối đa 24). `fw` phải có dạng `1.6` hoặc `1.6.2`.
+2. Danh sách bản mới là `ota.json` trong bản phát hành `esp-nha-latest`: `{"<tên bản>":{"ver","size","sha256"}}`, file là `<tên bản>-ota.bin` (file chương trình, không phải file gộp).
+3. Chủ nhà bấm cập nhật trong app. Máy chủ tải file, kiểm tra SHA-256, rồi trả lời `/esp/sync` có thêm `"ota":{"ver","size","sha"}`. Chỉ mời một lần cho mỗi lần bấm. **Kiểm tra chữ ký trả lời trước khi tin `sha`.**
+4. Mạch gọi `GET /esp/ota` với `X-Nha-Id`, `X-Nha-Time` (chung bộ đếm với `/esp/sync`), `X-Nha-Sha` = `sha`, `X-Nha-Sign` = hex HMAC-SHA256(key, `o|id|time|sha`). Trả lời là file, có `Content-Length`.
+5. Vừa ghi vừa tính SHA-256. Khác `sha` thì bỏ, không đổi vùng khởi động, và gọi lại `/esp/sync` với `fw` cũ: app sẽ báo lỗi.
+6. Đúng thì đổi vùng khởi động và khởi động lại. Chỉ xác nhận giữ bản mới sau lần `/esp/sync` thành công đầu tiên. Quá 5 phút không nối được thì quay về bản cũ (rollback của ESP-IDF).
 
 ## Đồng hồ: khi nào được ghép
 - Mỗi tin 1 mở một phiên ghép mới, kể cả trên kết nối đang có của iPhone.
