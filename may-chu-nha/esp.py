@@ -200,6 +200,9 @@ class EspHub:
                              "WHERE look IS NOT excluded.look OR level IS NOT excluded.level OR steps IS NOT excluded.steps "
                              "OR labels IS NOT excluded.labels",
                              c["look"], c["level"], c["steps"], c["labels"], eid, cid)
+                if c["kind"] in ("switch", "lock"):
+                    self.app.history.switched(self.app.one("SELECT id FROM devices WHERE esp=? AND ch=?", eid, cid)["id"],
+                                              c["state"] == "on", c["level"])
         self.app.updates.reported(eid, fw)
         target = body.get("ota")
         with self.cond:

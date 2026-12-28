@@ -77,26 +77,26 @@ class Test(unittest.TestCase):
             (9, "Mạch cũ", "ESP32", 3, 7, "online"), (10, "Đèn", ESP, 3, 8, "online"), (11, "Nhiệt độ", ESP, 3, 8, "online")])
         self.assertEqual(self.q("SELECT * FROM permissions ORDER BY 1"), [(7, 9, "view"), (9, 10, "view")])
         self.assertEqual(self.q("SELECT user_id,device_id,action,result FROM commands"), [(9, 10, "on", "ok")])
-        self.assertEqual(self.q("SELECT sensor_id,device_id,TYPE,unit FROM sensors"), [(1, 11, "Nhiệt độ", "°C")])
-        self.assertEqual(self.q("SELECT sensor_id,value FROM readings"), [(1, 27.5)])
+        self.assertEqual(self.q("SELECT sensor_id,device_id,TYPE,unit FROM sensors ORDER BY 1"), [(1, 10, "Đèn", "0/1"), (2, 11, "Nhiệt độ", "°C")])
+        self.assertEqual(self.q("SELECT sensor_id,value FROM readings ORDER BY 1"), [(1, 1.0), (2, 27.5)])
         self.assertEqual(self.q("SELECT * FROM alerts"), [])
 
         # nguong dat trong SQL tao canh bao, chi mot lan
-        self.q("UPDATE sensors SET min_limit=10, max_limit=30")
+        self.q("UPDATE sensors SET min_limit=10, max_limit=30 WHERE sensor_id=2")
         for t in ("35,5 °C", "36 °C"):
             self.sync(t)
             m.tick()
             a.history.last.clear()
             a.history.tick()
             m.tick()
-        self.assertEqual(self.q("SELECT max_limit FROM sensors"), [(30.0,)])
+        self.assertEqual(self.q("SELECT max_limit FROM sensors WHERE sensor_id=2"), [(30.0,)])
         self.assertEqual(self.q("SELECT r.value,severity,handler_by FROM alerts JOIN readings r USING(reading_id)"), [(35.5, "warning", None)])
 
         # nguong dat trong app chep sang SQL
         self.assertEqual(tuple(a.one("SELECT low,high FROM limits")), (10.0, 30.0))
         a.run("UPDATE limits SET low=NULL, high=50")
         m.tick()
-        self.assertEqual(self.q("SELECT min_limit,max_limit FROM sensors"), [(-1000000.0, 50.0)])
+        self.assertEqual(self.q("SELECT min_limit,max_limit FROM sensors WHERE sensor_id=2"), [(-1000000.0, 50.0)])
         m.tick()
         self.assertEqual(tuple(a.one("SELECT low,high FROM limits")), (None, 50.0))
 
@@ -138,6 +138,20 @@ class Test(unittest.TestCase):
         time.sleep(1)
         self.assertTrue(self.m.error)       # may chu van chay
         self.assertTrue(self.app.one("SELECT 1 FROM users"))
+
+    def test_switching_goes_to_readings(self):
+        def fan(state, level):
+            self.app.esp.sync(ESP, {"ch": [{"id": "quat", "kind": "switch", "name": "Quạt", "state": state, "level": level, "steps": 3},
+                                          {"id": "den", "kind": "switch", "name": "Đèn", "state": "off"}]}, "192.168.1.9")
+        for state, level in (("off", 67), ("on", 67), ("on", 67), ("on", 100), ("off", 100)):
+            fan(state, level)
+        self.m.tick()
+        rows = lambda name: self.q("SELECT s.unit, r.value FROM readings r JOIN sensors s USING(sensor_id) WHERE s.type='%s' ORDER BY reading_id" % name)
+        self.assertEqual(rows("Quạt"), [("%", 0), ("%", 67), ("%", 100), ("%", 0)])
+        self.assertEqual(rows("Đèn"), [("0/1", 1), ("0/1", 0)])
+        fan("on", 33)
+        self.m.tick()
+        self.assertEqual(rows("Quạt")[-1], ("%", 33))
 
     def test_button_on_board(self):
         """Nut tren mach ghi thanh mot dong rieng trong users, khong gan nham cho chu nha."""

@@ -102,6 +102,13 @@ class History:
             self.notice("alert", d["id"], "%s %s ngưỡng: %s %s" % (d["name"], "vượt" if over else "dưới", show(value), unit))
         self.bad[d["id"]], self.last[d["id"]] = over or under, (clock, value)
 
+    def switched(self, device_id, on, level):
+        """Ghi moi lan bat, tat, doi muc: 0 la tat; dang bat thi la muc 1-100, hoac 1 neu khong chinh muc duoc."""
+        value = 0 if not on else 1 if level is None else level
+        last = self.app.one("SELECT value FROM readings WHERE device_id=? ORDER BY id DESC LIMIT 1", device_id)
+        if not last or last["value"] != value:
+            self.app.run("INSERT INTO readings(device_id,at,value) VALUES(?,?,?)", device_id, int(time.time()), value)
+
     def stats(self, device, days):
         """So do gop theo tung khoang, moi khoang lay trung binh."""
         now = int(time.time())

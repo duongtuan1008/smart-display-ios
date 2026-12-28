@@ -287,6 +287,7 @@ class Test(unittest.TestCase):
         self.assertEqual(self.owner.call(url, {"on": False})[0], 200)
         a.on = False
         self.assertEqual(queue()[3:], [(1, "level 100"), (1, "off")])
+        self.assertEqual([r["value"] for r in self.app.all("SELECT value FROM readings ORDER BY id")], [0, 33, 67, 0, 100, 0])
 
     def test_offline_esp_never_acts_late(self):
         a = FakeEsp(self.port)

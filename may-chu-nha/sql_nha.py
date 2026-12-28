@@ -216,6 +216,11 @@ class Mirror:
                                         {"device_id": did[d["id"]], "type": d["name"], "unit": got[1]},
                                         {"min_limit": -NO_LIMIT, "max_limit": NO_LIMIT})
                 self.limits(d["id"], sid[d["id"]])
+            elif d["esp"] and d["kind"] in ("switch", "lock"):      # moi lan bat tat la mot dong trong readings
+                f = app.one("SELECT level FROM features WHERE device_id=?", d["id"])
+                sid[d["id"]] = self.put("sensor", d["id"], "sensors", "sensor_id",
+                                        {"device_id": did[d["id"]], "type": d["name"], "unit": "%" if f and f["level"] is not None else "0/1"},
+                                        {"min_limit": -NO_LIMIT, "max_limit": NO_LIMIT})
         self.readings(sid)
         self.permissions(users, uid, did, now)
         for q in app.all("SELECT * FROM sqlqueue ORDER BY id LIMIT 200"):

@@ -15,7 +15,7 @@ Chép thư mục này sang Pi rồi chạy `sh cai-raspberry-pi.sh`. Máy chủ 
 **Không mở cổng router tới máy chủ hay camera.** Tạo tài khoản chủ nhà trước, rồi chạy `sh mo-tu-xa.sh` trên Pi. Lệnh này cài Tailscale và bật Funnel: app vào nhà qua một địa chỉ HTTPS dạng `https://ten-may.ten-mang.ts.net`, iPhone không phải cài thêm gì. Ai biết địa chỉ cũng thấy được trang đăng nhập, nên hãy đặt mật khẩu dài và bật mã 6 số. Tắt: `sudo tailscale funnel reset`.
 
 ## Ghi dữ liệu sang MariaDB/MySQL
-Trên Pi đã có cơ sở dữ liệu với các bảng `users, areas, devices, permissions, commands, sensors, readings, alerts`, chạy `sh noi-sql.sh`.
+Trên Pi đã có cơ sở dữ liệu với các bảng `users, areas, devices, permissions, commands, sensors, readings, alerts`, chạy `sh noi-sql.sh`. Mỗi lần bật tắt là một dòng trong `readings`: 0 là tắt, đang bật thì là mức 1 đến 100, hoặc 1 nếu thiết bị không chỉnh mức được. Bảng `commands` ghi ai đã bấm.
 - Máy chủ ghi sang SQL: người dùng, khu vực, thiết bị, quyền, lệnh bật tắt, số đo và cảnh báo. Mật khẩu và khóa của mạch không được ghi sang.
 - Sửa thiết bị, người, quyền thì làm trong app. Sửa thẳng trong SQL không đổi được quyền trong app và sẽ bị ghi đè.
 - Riêng ngưỡng `min_limit`, `max_limit` trong bảng `sensors` thì sửa trong SQL. Số đo vượt ngưỡng sẽ thêm một dòng vào `alerts`. Mặc định là ±1000000, tức chưa đặt ngưỡng.
