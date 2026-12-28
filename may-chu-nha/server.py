@@ -26,12 +26,14 @@ import camera_gia_lap
 import cap_nhat
 import esp
 import lich_su
+import man_hinh
 import sql_nha
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SESSION_DAYS = 30
 MAX_BODY = 16 * 1024
 MAX_JPEG = 256 * 1024
+MAX_UPLOAD = 90 * 1024      # anh cho man hinh Smart Display, da doi sang base64
 FAIL_LIMIT = 5            # so lan nhap sai truoc khi khoa
 FAIL_WINDOW = 15 * 60     # khoa trong 15 phut
 HELLO = "Máy chủ nhà đang chạy. Mở tab Nhà trong app SmartWatch và nhập địa chỉ này.\n"
@@ -399,6 +401,8 @@ def api_devices(app, h, user, body):
                 item.update(low=limit and limit["low"], high=limit and limit["high"])
             if d["kind"] in ("switch", "lock"):
                 item["last"] = next(iter(app.history.recent(d["id"], 1)), None)
+            if d["esp"] and item.get("look") == "screen":
+                item["setup"] = bool(level) and app.esp.screen(d["esp"]) is not None
             if d["esp"]:
                 item["mates"] = app.one("SELECT COUNT(*) AS n FROM devices WHERE esp=?", d["esp"])["n"]
             out.append(item)
@@ -491,6 +495,70 @@ def api_device_set(app, h, user, body, device_id):
     app.history.by(device_id, user["name"], on)
     app.history.notice("system", device_id, "%s đã %s %s" % (user["name"], verb, d["name"]))
     return {"state": "on" if on else "off"}
+
+
+def screen_of(app, user, device_id):
+    d = app.device(user, device_id, control=True)
+    state = app.esp.screen(d["esp"]) if d["esp"] else None
+    if state is None:
+        raise ApiError(404, "Màn hình này chưa chỉnh được trong app, hoặc đang mất kết nối. Mạch cần bản 53 trở lên.")
+    return d, state
+
+
+def screen_do(app, d, order, photo=None):
+    error = app.esp.setup(d["esp"], order, photo)
+    if error:
+        raise ApiError(503, error)
+    return app.esp.screen(d["esp"]) or {}
+
+
+def api_screen(app, h, user, body, device_id):
+    return screen_of(app, user, device_id)[1]
+
+
+def api_screen_set(app, h, user, body, device_id):
+    d, _ = screen_of(app, user, device_id)
+    order = man_hinh.settings(body)
+    if not order:
+        raise ApiError(400, "Cài đặt màn hình không đúng.")
+    state = screen_do(app, d, dict(order, c="set"))
+    app.log(user["name"], "chỉnh cài đặt %s (%s)" % (d["name"], d["room"]))
+    return state
+
+
+def api_screen_photo(app, h, user, body, device_id, slot):
+    d, _ = screen_of(app, user, device_id)
+    data, error = app.esp.screen_photo(d["esp"], slot)
+    if not data:
+        raise ApiError(503 if error else 404, error or "Ảnh này không còn trên màn hình.")
+    return data
+
+
+def api_screen_add(app, h, user, body, device_id):
+    d, state = screen_of(app, user, device_id)
+    try:
+        data = base64.b64decode(body.get("jpeg", ""), validate=True)
+    except (TypeError, ValueError):
+        data = b""
+    error = man_hinh.photo_error(data)
+    if error:
+        raise ApiError(400, error)
+    if len(state["photos"]) >= state["max"]:
+        raise ApiError(400, "Màn hình đã đủ %d ảnh. Xóa bớt ảnh cũ trước." % state["max"])
+    before = {p["slot"] for p in state["photos"]}
+    state = screen_do(app, d, {"c": "img", "sha": hashlib.sha256(data).hexdigest(), "size": len(data)}, data)
+    for p in state.get("photos", []):
+        if p["slot"] not in before and p["size"] == len(data):
+            app.esp.keep_photo(d["esp"], p["slot"], data)
+    app.log(user["name"], "thêm ảnh vào %s (%s)" % (d["name"], d["room"]))
+    return state
+
+
+def api_screen_drop(app, h, user, body, device_id, slot):
+    d, _ = screen_of(app, user, device_id)
+    state = screen_do(app, d, {"c": "del", "slot": slot})
+    app.log(user["name"], "xóa ảnh trên %s (%s)" % (d["name"], d["room"]))
+    return state
 
 
 def api_camera_add(app, h, user, body):
@@ -710,6 +778,11 @@ ROUTES = [
     ("POST", r"/api/devices/(\d{1,9})", api_device_edit, True),
     ("POST", r"/api/devices/(\d{1,9})/show", api_device_show, True),
     ("POST", r"/api/devices/(\d{1,9})/limits", api_limits, True),
+    ("GET", r"/api/devices/(\d{1,9})/screen", api_screen, True),
+    ("POST", r"/api/devices/(\d{1,9})/screen", api_screen_set, True),
+    ("POST", r"/api/devices/(\d{1,9})/screen/photo", api_screen_add, True),
+    ("GET", r"/api/devices/(\d{1,9})/screen/photo/(\d{1,2})", api_screen_photo, True),
+    ("POST", r"/api/devices/(\d{1,9})/screen/photo/(\d{1,2})/delete", api_screen_drop, True),
     ("GET", r"/api/stats/(1|7|30)", api_stats, True),
     ("GET", r"/api/notices", api_notices, True),
     ("POST", r"/api/notices/seen", api_notices_seen, True),
@@ -778,8 +851,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.esp_frame()
             if method == "GET" and url.path == "/esp/ota":
                 return self.esp_ota()
-            body = self.read_body() if method == "POST" else {}
+            if url.path == "/esp/photo":
+                return self.esp_photo(method)
             user = self.app.user_for(self.token())
+            large = user and url.path.endswith("/screen/photo")
+            body = self.read_body(MAX_UPLOAD if large else MAX_BODY) if method == "POST" else {}
             frame = re.fullmatch(r"/api/cameras/(\d{1,9})/frame", url.path)
             if method == "GET" and frame:
                 if not user:
@@ -790,7 +866,8 @@ class Handler(BaseHTTPRequestHandler):
                 if match:
                     if login and not user:
                         raise ApiError(401, "Bạn cần đăng nhập.")
-                    return self.send(200, func(self.app, self, user, body, *(int(g) if g.isdigit() else g for g in match.groups())))
+                    out = func(self.app, self, user, body, *(int(g) if g.isdigit() else g for g in match.groups()))
+                    return self.send(200, out, "image/jpeg") if isinstance(out, bytes) else self.send(200, out)
             raise ApiError(404, "Không có trang này.")
         except ApiError as e:
             self.send(e.status, dict(e.extra, error=e.message))
@@ -825,6 +902,25 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(part)
             self.app.esp.alive(eid)
 
+    def esp_photo(self, method):
+        """GET: man hinh tai anh app vua gui, SHA-256 da nam trong tra loi co chu ky. POST: man hinh gui len anh dang luu, theo lenh "get"."""
+        data = self.read_bytes(MAX_JPEG) if method == "POST" else b""
+        eid, stamp, sign, name = (self.headers.get(k, "") for k in ("X-Nha-Id", "X-Nha-Time", "X-Nha-Sign", "X-Nha-Ch"))
+        sha = self.headers.get("X-Nha-Sha", "")
+        key = self.app.esp.verify(eid, stamp, sign, data, name) if method == "POST" else self.app.esp.verify(eid, stamp, sign, b"", ota=sha)
+        if not key:
+            raise ApiError(401, "Khóa của mạch không đúng.", time=esp.now_ms())
+        if method == "GET":
+            photo = self.app.esp.waiting_photo(eid, sha)
+            if not photo:
+                raise ApiError(404, "Không có ảnh này.")
+            return self.send(200, photo, "image/jpeg")
+        slot = re.fullmatch(r"anh(\d{1,2})", name)
+        if not slot or data[:2] != b"\xff\xd8":
+            raise ApiError(400, "Hình phải là JPEG.")
+        self.app.esp.keep_photo(eid, int(slot.group(1)), data)
+        self.send(200, {})
+
     def esp_frame(self):
         """Mach o mang khac tu gui hinh camera len. Than rong: mach cho den khi co nguoi xem."""
         data = self.read_bytes(MAX_JPEG)
@@ -850,8 +946,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(413, "Dữ liệu gửi lên không hợp lệ.")
         return self.rfile.read(size)
 
-    def read_body(self):
-        return self.parse(self.read_bytes())
+    def read_body(self, limit=MAX_BODY):
+        return self.parse(self.read_bytes(limit))
 
     def parse(self, data):
         try:

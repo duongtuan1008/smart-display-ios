@@ -12,6 +12,7 @@ import unittest
 import camera
 import camera_gia_lap
 import esp
+import man_hinh
 import server
 import sql_nha
 
@@ -482,6 +483,97 @@ class Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(view()["state"], "loi")
         self.assertNotIn("ota", report("1.10"))
+
+    def test_screen_setup(self):
+        def jpeg(side=240, mark=0xC0, fill=b"x"):
+            return (b"\xff\xd8\xff\xe0\x00\x04ab\xff" + bytes([mark]) + b"\x00\x0b\x08" + side.to_bytes(2, "big") * 2
+                    + b"\x01\x01\x11\x00" + fill * 500 + b"\xff\xd9")
+
+        def send(photo):
+            return self.owner.call(base + "/photo", {"jpeg": base64.b64encode(photo).decode()})
+        old = jpeg(fill=b"cu")
+        row = {"id": "clock", "type": "clock", "x": 0, "y": 136, "w": 240, "h": 60, "size": 6, "color": "#FFFFFF",
+               "visible": True, "blink": False, "text": ""}
+        scr = {"imgs": [[0, len(old)]], "max": 3, "active": 0, "show": False, "every": 5, "loc": "Hà Nội", "sleep": False,
+               "min": 10, "clock": True, "gif": True, "ssid": "Nha", "rssi": -60, "layout": man_hinh.write_layout([row])}
+        files, seen = {0: old}, []
+        e = FakeEsp(self.port, "sd-0123456789ab", [{"id": "man", "kind": "switch", "type": "screen", "name": "", "state": "on", "level": 33, "steps": 3}])
+
+        def photo(method, sha="", name="", data=None):
+            stamp = max(e.last + 1, esp.now_ms())
+            sign = esp.sign_frame(e.key, e.eid, stamp, name, data) if data else esp.sign_ota(e.key, e.eid, stamp, sha)
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.request(method, "/esp/photo", data, {"X-Nha-Id": e.eid, "X-Nha-Time": str(stamp), "X-Nha-Sha": sha, "X-Nha-Ch": name, "X-Nha-Sign": sign})
+            r = c.getresponse()
+            out = r.status, r.read()
+            c.close()
+            return out
+
+        def loop():
+            done = {}
+            while e.on:
+                status, out = e.post(json.dumps({"fw": "53", "wait": True, "ch": e.channels, "scr": scr, "done": done}).encode())
+                order = out.get("scr")
+                if not order:
+                    continue
+                seen.append(order)
+                done, c = {"n": order["n"]}, order["c"]
+                if c == "img":
+                    time.sleep(0.002)
+                    status, data = photo("GET", order["sha"])
+                    if status != 200 or hashlib.sha256(data).hexdigest() != order["sha"]:
+                        done["err"] = "Không tải được ảnh."
+                        continue
+                    slot = next(i for i in range(3) if i not in files)
+                    files[slot] = data
+                elif c == "del":
+                    del files[order["slot"]]
+                elif c == "get":
+                    photo("POST", name="anh%d" % order["slot"], data=files[order["slot"]])
+                else:
+                    scr.update({k: v for k, v in order.items() if k in scr})
+                scr["imgs"] = [[k, len(v)] for k, v in sorted(files.items())]
+        self.owner.call("/api/esps", {"id": e.eid, "key": e.text, "name": "Màn hình", "room": "Bếp"})
+        e.on = True
+        threading.Thread(target=loop, daemon=True).start()
+        time.sleep(0.4)
+        d = next(x for x in self.owner.call("/api/devices")[1]["devices"] if x.get("look") == "screen")
+        self.assertTrue(d["setup"])
+        base = "/api/devices/%d/screen" % d["id"]
+        state = self.owner.call(base)[1]
+        self.assertEqual((state["place"], state["layout"], state["photos"]), ("Hà Nội", [row], [{"slot": 0, "size": len(old)}]))
+        self.assertEqual(self.owner.call(base + "/photo/0"), (200, old))          # anh co san tren mach
+        self.assertEqual(self.owner.call(base + "/photo/0"), (200, old))
+        self.assertEqual([o["c"] for o in seen], ["get"])                         # lan sau lay tu may chu
+        self.assertEqual(self.owner.call(base + "/photo/2")[0], 404)
+
+        new = jpeg(fill=b"z" * 100)                                               # lon hon gioi han cua cac yeu cau khac
+        got = send(new)[1]
+        self.assertEqual([p["slot"] for p in got.get("photos", [])], [0, 1], got)
+        self.assertEqual(self.owner.call(base + "/photo/1"), (200, new))
+        for bad in (jpeg(200), jpeg(mark=0xC2), b"xin chao", jpeg()[:-3], jpeg(fill=b"q" * 130)):
+            self.assertEqual(send(bad)[0], 400)
+        self.assertEqual(photo("GET", hashlib.sha256(new).hexdigest())[0], 404)   # chi tai duoc luc dang gui
+        send(jpeg(fill=b"y"))
+        self.assertEqual(send(jpeg())[0], 400)                                    # da du 3 anh
+        self.assertEqual([p["slot"] for p in self.owner.call(base + "/photo/1/delete", {})[1]["photos"]], [0, 2])
+
+        state = self.owner.call(base, {"show": True, "every": 30, "place": {"name": "Đà Nẵng", "lat": 16.07, "lon": 108.2},
+                                       "layout": [dict(row, y=10, text="Chào")]})[1]
+        self.assertEqual((state["show"], state["every"], state["place"], state["layout"][0]["y"], state["layout"][0]["text"]),
+                         (True, 30, "Đà Nẵng", 10, "Chào"))
+        for bad in ({}, {"every": 0}, {"layout": []}, {"layout": [dict(row, text="a|b")]}, {"layout": [dict(row, x=240)]}, {"layout": [row, row]},
+                    {"place": {"name": "x", "lat": 99, "lon": 0}}, {"c": "del"}, {"show": 1}):
+            self.assertEqual(self.owner.call(base, bad)[0], 400, bad)
+
+        self.owner.call("/api/users", {"name": "vy", "password": PW, "role": "member"})
+        vy = self.client()
+        vy.call("/api/login", {"name": "vy", "password": PW})
+        uid = next(u["id"] for u in self.owner.call("/api/users")[1]["users"] if u["name"] == "vy")
+        self.assertEqual(vy.call(base)[0], 404)
+        self.owner.call("/api/users/%d/grant" % uid, {"device": d["id"], "level": "view"})
+        self.assertEqual((vy.call(base)[0], vy.call(base + "/photo/0")[0]), (403, 403))
+        e.on = False
 
     def test_slow_camera_keeps_last_picture(self):
         cam = camera.PushCamera("push:thu/cam")

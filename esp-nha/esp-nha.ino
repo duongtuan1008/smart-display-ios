@@ -306,7 +306,7 @@ int httpCall(const char *method, const char *path, const String &headers, const 
 
 void loadIdentity() {
   uint8_t mac[6];
-  esp_efuse_mac_get_default(mac);
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);  // luôn 6 byte; esp_efuse_mac_get_default() trả 8 byte trên C6
   devId = String(TYPE "-") + hex(mac, 6);
   if (prefs.getBytes("key", key, 32) != 32) {
     esp_fill_random(key, 32);  // WiFi đã bật nên đây là số ngẫu nhiên thật

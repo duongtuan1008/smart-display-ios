@@ -103,3 +103,16 @@ Mạch có thêm nút điều khiển thì đừng chờ bằng thân rỗng, m�
 Dùng một kết nối TLS giữ suốt (keep-alive) cho cả `/esp/sync` và `/esp/frame`. Mỗi lần gọi `/esp/frame` cũng tính là mạch còn sống, nên chỉ cần gọi `/esp/sync` lúc bắt đầu, sau 409 và khi tắt phát (`"ch":[]`).
 
 Trả lời 401 có `{"time":<mili giây của máy chủ>}`: chỉnh giờ theo đó rồi thử lại sau vài giây. Mạch chưa được thêm vào app cũng nhận 401.
+
+## Cài đặt màn hình từ app
+Dành cho mạch có màn hình 240x240 (Smart Display bản 53). Phía máy chủ: `may-chu-nha/man_hinh.py`. Mẫu trên mạch giả lập: lớp `Screen` trong `esp_gia_lap.py`.
+
+1. Mạch gửi thêm `"scr"` trong mọi `/esp/sync`:
+   `{"imgs":[[ô,số byte],…],"max":15,"active":0,"show":false,"every":5,"loc":"Hà Nội","sleep":false,"min":10,"clock":true,"gif":true,"ssid":"…","layout":"…"}`. `every` tính bằng giây, `min` bằng phút. `layout` mỗi phần tử một dòng: `id|loại|x|y|rộng|cao|cỡ chữ|#màu|hiện 0/1|none hoặc blink|chữ`, tối đa 8 dòng.
+2. Trả lời có `"scr":{"n":7,"c":"set",…}` là một lệnh. Làm xong thì gọi lại ngay với `"done":{"n":7}`, hỏng thì `"done":{"n":7,"err":"câu báo lỗi"}`, kèm `scr` mới. Máy chủ chờ tối đa 20 giây.
+   - `set`: chỉ có các mục cần đổi: `show`, `every`, `pick` (dùng ô này làm nền), `layout`, `loc` + `lat` + `lon`, `sleep`, `min`, `clock`, `gif`.
+   - `del`: xóa ảnh ở `slot`.
+   - `img`: có ảnh mới, `sha` và `size`. Tải bằng `GET /esp/photo`.
+   - `get`: gửi ảnh ở `slot` lên bằng `POST /esp/photo`.
+3. `GET /esp/photo`: header `X-Nha-Id`, `X-Nha-Time` (chung bộ đếm với `/esp/sync`), `X-Nha-Sha`, `X-Nha-Sign` = hex HMAC-SHA256(key, `o|id|time|sha`). Chỉ tải được lúc lệnh `img` đang chờ. **Tính lại SHA-256 trước khi lưu.** Ảnh luôn là JPEG baseline 240x240, tối đa 60 KB.
+4. `POST /esp/photo`: thân là JPEG, header `X-Nha-Ch: anh<ô>`, `X-Nha-Sign` = hex HMAC-SHA256(key, `f|id|time|anh<ô>|sha256hex(body)`).

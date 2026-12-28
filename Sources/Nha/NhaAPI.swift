@@ -57,6 +57,8 @@ struct NhaDevice: Codable, Identifiable, Equatable {
     /// Lần bật tắt gần nhất, và số thiết bị nằm chung một mạch (tính cả thiết bị này).
     var last: NhaEvent?
     var mates: Int?
+    /// Màn hình chỉnh được ảnh, bố cục và vị trí ngay trong app.
+    var setup: Bool?
 
     private func stepName(_ level: Int) -> String? {
         guard let n = steps, n > 1 else { return nil }
@@ -254,9 +256,10 @@ final class NhaAPI {
         return url
     }
 
-    func raw(_ path: String, _ body: [String: Any]? = nil) async throws -> (Data, HTTPURLResponse) {
+    func raw(_ path: String, _ body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> (Data, HTTPURLResponse) {
         guard let url = URL(string: base.absoluteString + "/api/" + path) else { throw NhaError(text: "Địa chỉ không đúng.") }
         var req = URLRequest(url: url)
+        req.timeoutInterval = timeout
         if !token.isEmpty { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         if let body = body {
             req.httpMethod = "POST"
@@ -279,8 +282,8 @@ final class NhaAPI {
         return (data, http)
     }
 
-    func get<T: Decodable>(_ path: String, _ body: [String: Any]? = nil) async throws -> T {
-        let (data, _) = try await raw(path, body)
+    func get<T: Decodable>(_ path: String, _ body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> T {
+        let (data, _) = try await raw(path, body, timeout: timeout)
         do { return try JSONDecoder().decode(T.self, from: data) }
         catch { throw NhaError(text: "Địa chỉ này không phải máy chủ nhà.") }
     }

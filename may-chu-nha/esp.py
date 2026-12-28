@@ -7,6 +7,7 @@ import re
 import threading
 import time
 
+import man_hinh
 import sql_nha
 from camera import IDLE
 from cap_nhat import TARGET
@@ -19,6 +20,8 @@ SKEW_MS = 120 * 1000
 HOLD = 20        # giu yeu cau cua mach toi da 20 giay de cho lenh
 ONLINE = 45      # khong nghe tin qua 45 giay la mat ket noi
 CONFIRM = 6      # cho mach bao da lam xong lenh
+SETUP = 20       # nhu tren, cho lenh cai dat man hinh (co the phai tai anh)
+PHOTOS = 60      # so anh cua cac man hinh giu trong RAM, de app khong phai hoi mach moi lan mo
 
 
 def now_ms():
@@ -74,6 +77,11 @@ class Live:
         self.target = ""        # ten ban firmware, rong neu mach khong cap nhat tu xa duoc
         self.viewed = {}        # kenh camera tu gui hinh -> lan cuoi co nguoi xem
         self.turn = 0           # so lan mach da bao trang thai
+        self.screen = None      # cai dat man hinh mach bao len, None neu mach khong co
+        self.asking = threading.Lock()  # moi luc chi mot lenh cai dat man hinh
+        self.todo = None        # lenh cai dat dang cho giao
+        self.photo = None       # anh dang cho mach tai ve
+        self.done = {}          # mach bao da lam xong lenh cai dat nao
 
 
     def viewing(self):
@@ -87,6 +95,8 @@ class EspHub:
         self.cond = threading.Condition()
         self.live = {}
         self.start = now_ms()   # sau khi khoi dong lai, khong nhan yeu cau cu
+        self.serial = self.start % 1000000000
+        self.photos = {}        # (mach, o anh, kich thuoc) -> JPEG
 
     def _get(self, eid):
         return self.live.setdefault(eid, Live(self.start))
@@ -210,22 +220,28 @@ class EspHub:
             live = self._get(eid)
             live.seen, live.ip, live.channels = time.monotonic(), ip, channels
             live.target = target if isinstance(target, str) and TARGET.fullmatch(target) else ""
+            live.screen = man_hinh.read_state(body.get("scr"))
+            if isinstance(body.get("done"), dict):
+                live.done = body["done"]
             live.turn += 1
             turn = live.turn
             self.cond.notify_all()
             if body.get("wait") is True:
-                self.cond.wait_for(lambda: live.want or live.viewing() or self.app.updates.waiting(eid) or live.turn != turn or self.live.get(eid) is not live, HOLD)
+                self.cond.wait_for(lambda: live.want or live.todo or live.viewing() or self.app.updates.waiting(eid) or live.turn != turn or self.live.get(eid) is not live, HOLD)
             # Lenh chi giao mot lan, cho lan goi moi nhat.
             commands = dict(live.want) if live.turn == turn else {}
             if commands:
                 live.want.clear()
                 live.given = commands
             view = live.viewing()
-            update = self.app.updates.offer(eid) if live.turn == turn and not commands else None
+            todo = None
+            if live.turn == turn:
+                todo, live.todo = live.todo, None
+            update = self.app.updates.offer(eid) if live.turn == turn and not commands and not todo else None
         key = key_bytes(row["key"])
         return {"time": now_ms(), "set": {k: v for k, v in commands.items() if type(v) is bool},
                 "lvl": {k: v for k, v in commands.items() if type(v) is int},
-                "name": row["name"], "cam": camera_token(key), "view": view, **({"ota": update} if update else {})}
+                "name": row["name"], "cam": camera_token(key), "view": view, **({"ota": update} if update else {}), **({"scr": todo} if todo else {})}
 
     def target(self, eid):
         with self.cond:
@@ -290,6 +306,64 @@ class EspHub:
             if not done:
                 live.want.pop(channel, None)
             return done
+
+    def screen(self, eid):
+        """Cai dat man hinh mach vua bao, hoac None."""
+        with self.cond:
+            live = self.live.get(eid)
+            return live.screen if live else None
+
+    def setup(self, eid, order, photo=None):
+        """Dua lenh cai dat cho man hinh va cho mach lam xong. Tra ve cau bao loi, hoac None neu xong."""
+        gone = "Màn hình không phản hồi. Kiểm tra nguồn và WiFi của mạch."
+        if not self.online(eid):
+            return gone
+        with self.cond:
+            live = self.live[eid]
+        if not live.asking.acquire(timeout=SETUP):
+            return "Màn hình đang bận. Thử lại sau vài giây."
+        try:
+            with self.cond:
+                self.serial += 1
+                n = self.serial
+                live.todo, live.photo = dict(order, n=n), photo
+                self.cond.notify_all()
+                if not self.cond.wait_for(lambda: live.done.get("n") == n, SETUP):
+                    return gone
+                error = live.done.get("err")
+                return error[:120] if isinstance(error, str) and error else None
+        finally:
+            with self.cond:
+                live.todo = live.photo = None
+            live.asking.release()
+
+    def waiting_photo(self, eid, sha):
+        """Anh dang cho mach nay tai ve, hoac None."""
+        with self.cond:
+            live = self.live.get(eid)
+            data = live.photo if live else None
+        return data if data and hashlib.sha256(data).hexdigest() == sha else None
+
+    def keep_photo(self, eid, slot, data):
+        with self.cond:
+            for old in [k for k in self.photos if k[:2] == (eid, slot)]:
+                del self.photos[old]
+            while len(self.photos) >= PHOTOS:
+                self.photos.pop(next(iter(self.photos)))
+            self.photos[(eid, slot, len(data))] = data
+
+    def screen_photo(self, eid, slot):
+        """JPEG cua mot o anh, hoi mach neu may chu chua co. Tra ve (anh, cau bao loi)."""
+        for ask in (True, False):
+            state = self.screen(eid) or {"photos": []}
+            size = next((p["size"] for p in state["photos"] if p["slot"] == slot), None)
+            with self.cond:
+                data = self.photos.get((eid, slot, size))
+            if data or size is None:
+                return data, None
+            error = self.setup(eid, {"c": "get", "slot": slot}) if ask else "Không đọc được ảnh trên mạch."
+            if error:
+                return None, error
 
     def camera_url(self, eid, channel):
         if not self.online(eid, channel):

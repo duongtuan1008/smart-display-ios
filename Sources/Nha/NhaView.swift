@@ -151,7 +151,7 @@ struct NhaHomeView: View {
     var add: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var fullscreen: NhaDevice?
-    @State private var control = ProcessInfo.processInfo.environment["NHA_PAGE"] == "control"
+    @State private var control = ["control", "screen"].contains(ProcessInfo.processInfo.environment["NHA_PAGE"])
     @State private var editing = ProcessInfo.processInfo.environment["NHA_PAGE"] == "edit"
     @State private var remove: NhaDevice?
     @AppStorage(Nha.hideWatchKey) private var hideWatch = false
@@ -379,12 +379,13 @@ struct NhaControlView: View {
     @State private var unlock: NhaDevice?
     @State private var remove: NhaDevice?
     @State private var history: NhaDevice?
+    @State private var setup: NhaDevice?
 
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
                 ForEach(store.devices.filter { $0.canSwitch }) { d in
-                    NhaControlCard(device: d, store: store, askUnlock: { unlock = d }, askRemove: { remove = d }, showLog: { history = d })
+                    NhaControlCard(device: d, store: store, askUnlock: { unlock = d }, askRemove: { remove = d }, showLog: { history = d }, showSetup: { setup = d })
                 }
             }
             .padding(16)
@@ -394,6 +395,16 @@ struct NhaControlView: View {
         .navigationBarHidden(true)
         .nhaRemove($remove, store)
         .sheet(item: $history) { NhaDeviceLogView(store: store, device: $0) }
+        .background(NavigationLink(isActive: Binding(get: { setup != nil }, set: { if !$0 { setup = nil } })) {
+            if let d = setup { NhaScreenView(device: d, store: store) }
+        } label: { EmptyView() }.hidden())
+        #if DEBUG
+        .task {
+            guard ProcessInfo.processInfo.environment["NHA_PAGE"] == "screen" else { return }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            setup = store.devices.first { $0.setup == true }
+        }
+        #endif
         .confirmationDialog("Mở \(unlock?.name ?? "")?", isPresented: Binding(get: { unlock != nil }, set: { if !$0 { unlock = nil } }), titleVisibility: .visible) {
             Button("Mở khóa", role: .destructive) {
                 if let d = unlock { Task { await store.toggle(d) } }
@@ -409,6 +420,7 @@ struct NhaControlCard: View {
     var askUnlock: () -> Void
     var askRemove: () -> Void
     var showLog: () -> Void
+    var showSetup: () -> Void
     @State private var level = 100.0
     @State private var sliding = false
     @State private var busy = false
@@ -441,6 +453,13 @@ struct NhaControlCard: View {
                 .accessibilityLabel("Thêm lựa chọn cho \(device.name)")
             }
             controls.disabled(!live).opacity(live ? 1 : 0.6)
+            if device.setup == true && live {
+                Button(action: showSetup) {
+                    Label("Ảnh, bố cục, vị trí", systemImage: "slider.horizontal.3").font(.headline)
+                        .foregroundColor(Nha.blue).frame(maxWidth: .infinity, minHeight: 48).background(Nha.soft, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
             Button(action: showLog) {
                 HStack(spacing: 6) {
                     Image(systemName: "clock")
