@@ -64,11 +64,16 @@
 #endif
 #endif
 
-#define FW_VERSION "1.7"
+#define FW_VERSION "1.8"
 #if CONFIG_IDF_TARGET_ESP32C6
 #define BOOT_PIN 9
 #else
 #define BOOT_PIN 0
+#endif
+#if BOARD == 2
+#define RESET_HOW "rút, cắm nguồn 5 lần liên tiếp"
+#else
+#define RESET_HOW "giữ nút BOOT 8 giây"
 #endif
 
 // ====== CHỨC NĂNG CỦA MẠCH ======
@@ -691,6 +696,21 @@ void setOutput(Output &r, bool on) {
   r.on = on;
 }
 
+// In ra Serial mỗi lần bật, tắt hay đổi chế độ, ví dụ: [App] Quạt: BẬT, chế độ Vừa (67%)
+void logOutput(const char *from, Output &r) {
+  String t = r.on ? "BẬT" : "TẮT";
+  if (r.on && r.adjust) {
+    if (r.adjust > 1 && r.labels) {
+      int step = constrain((r.level * r.adjust + 50) / 100, 1, (int)r.adjust), at = 0;
+      String all = String(r.labels) + ",";
+      while (--step > 0) at = all.indexOf(',', at) + 1;
+      t += ", chế độ " + all.substring(at, all.indexOf(',', at));
+    }
+    t += " (" + String(r.level) + "%)";
+  }
+  Serial.printf("[%s] %s: %s\n", from, r.name, t.c_str());
+}
+
 void startOutputs() {
   uint8_t channel = 2;  // camera dùng kênh 0 và bộ đếm giờ 0
   for (auto &r : outputs) {
@@ -727,6 +747,7 @@ void buttonLoop() {
     f.level = f.level > 33 ? 100 : 67;
     setOutput(f, true);
   }
+  logOutput("Nút bấm", f);
   changed = !pairing;
 }
 #endif
@@ -768,11 +789,14 @@ bool syncOnce(bool wait) {
 #if HAS_OUTPUTS
   for (auto &r : outputs) {
     JsonVariant v = d["set"][r.id], l = d["lvl"][r.id];
-    if (v.is<bool>()) setOutput(r, v.as<bool>());
+    bool told = v.is<bool>();
+    if (told) setOutput(r, v.as<bool>());
     if (r.adjust && l.is<int>() && l.as<int>() >= 1 && l.as<int>() <= 100) {
       r.level = l.as<int>();
       setOutput(r, true);
+      told = true;
     }
+    if (told) logOutput("App", r);
   }
 #endif
   return true;
@@ -890,7 +914,17 @@ void syncTask(void *) {
   int64_t remoteSince = 0;
   while (true) {
     keepOrRevert(ok);
-    if (WiFi.status() != WL_CONNECTED) { ok = false; delay(500); continue; }
+    static int64_t wifiSeen = 0;
+    if (WiFi.status() != WL_CONNECTED) {
+      ok = false;
+      if (upMs() - wifiSeen > 30000) {
+        wifiSeen = upMs();
+        Serial.printf("Chưa vào được WiFi \"%s\", đang thử lại. Nếu đã đổi WiFi: " RESET_HOW " để cài lại.\n", wifiName.c_str());
+      }
+      delay(500);
+      continue;
+    }
+    wifiSeen = upMs();
     bool was = ok;
 #if !HAS_CAMERA
     readSensors();

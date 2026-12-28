@@ -98,6 +98,7 @@ struct NhaEspEditView: View {
     @State private var features: [NhaFeature]?
     @State private var update: NhaEsp.Update?
     @State private var askUpdate = false
+    @State private var online: Bool?
 
     private struct Esps: Decodable { var esps: [NhaEsp] }
 
@@ -109,6 +110,14 @@ struct NhaEspEditView: View {
                 Button("Lưu") { run("esps/\(esp.id)", ["name": name, "room": room]) }.disabled(name.isEmpty)
             }
             NhaErrorText(error)
+            if !(online ?? esp.online), !esp.id.hasPrefix("sw-") {
+                Section {
+                    Text("Mạch đang mất kết nối. Hãy kiểm tra nguồn và WiFi trong nhà.")
+                } footer: {
+                    Text("Bluetooth chỉ dùng một lần khi ghép. Nếu đã đổi WiFi, hãy cài lại mạch rồi thêm lại trong app: "
+                         + (esp.id.hasPrefix("cam-") ? "giữ nút BOOT 8 giây, riêng ESP32-CAM thì rút, cắm nguồn 5 lần liên tiếp." : "giữ nút BOOT 8 giây."))
+                }
+            }
             Section("Thông tin") {
                 info("Loại", NhaEsp.typeName(esp.id))
                 info("Mã thiết bị", esp.id)
@@ -173,7 +182,11 @@ struct NhaEspEditView: View {
     }
 
     private func refreshUpdate() async {
-        if let r: Esps = try? await store.api?.get("esps") { update = r.esps.first { $0.id == esp.id }?.update }
+        if let r: Esps = try? await store.api?.get("esps") {
+            let now = r.esps.first { $0.id == esp.id }
+            update = now?.update
+            online = now?.online
+        }
     }
 
     private func info(_ a: String, _ b: String) -> some View {
