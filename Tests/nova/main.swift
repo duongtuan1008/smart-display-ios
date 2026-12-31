@@ -19,4 +19,18 @@ for size in [19, 100, 243, 5000] {
 }
 let s = try JSONDecoder().decode(NovaState.self, from: bytes)
 check(s.v == "0.3.0" && s.ths.count >= 4 && s.ths[0].count == 3 && s.hide == 64, "đọc trạng thái")
+check(s.cam == nil, "bản cũ không có máy ảnh")
+let newer = json.replacingOccurrences(of: #""th":"Đêm""#, with: #""cam":{"ok":true,"st":2,"c":2,"n":"anh-0001.jpg","err":""},"th":"Đêm""#)
+let s5 = try JSONDecoder().decode(NovaState.self, from: Data(newer.utf8))
+check(s5.cam?.c == 2 && s5.cam?.n == "anh-0001.jpg", "đọc máy ảnh")
+let picture = Data((0..<10_000).map { UInt8($0 % 251) })
+var file = NovaFile(name: "a.jpg", size: picture.count), pos = 0, finished = false
+while pos < picture.count {
+    let end = min(pos + 240, picture.count)
+    let flags: UInt8 = 4 | (end == picture.count ? 1 : 0) | (pos == 0 ? 2 : 0)
+    finished = file.add(Data([flags]) + picture[pos..<end])
+    check(finished == (end == picture.count), "kết thúc tệp")
+    pos = end
+}
+check(file.data == picture, "ghép tệp ảnh")
 print("Nova OS: đạt")

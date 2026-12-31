@@ -20,6 +20,9 @@ struct NovaState: Decodable, Equatable {
     var page: String?
     var m: Music
     var ph: Phone
+    /// Nova OS 0.5 trở lên. st: 0 tắt, 1 đang mở, 2 sẵn sàng, 3 đang chụp, 4 lỗi; c: số ảnh đã chụp; n: ảnh mới nhất.
+    struct Camera: Decodable, Equatable { var ok: Bool; var st: Int; var c: Int; var n: String; var err: String }
+    var cam: Camera?
     var th: String
     /// [tên, màu nền, màu nhấn]
     var ths: [[String]]
@@ -45,6 +48,28 @@ struct NovaPackets {
     }
 }
 
+/// Ghép tệp ảnh: gói có cờ bit 2, tên và kích thước tới trước trong gói JSON {"t":"file"}.
+struct NovaFile {
+    let name: String
+    let size: Int
+    private(set) var data = Data()
+
+    init(name: String, size: Int) {
+        self.name = name
+        self.size = size
+        data.reserveCapacity(size)
+    }
+    /// true khi đã nhận gói cuối.
+    mutating func add(_ packet: Data) -> Bool {
+        guard let flags = packet.first else { return false }
+        if flags & 2 != 0 { data.removeAll(keepingCapacity: true) }
+        data.append(packet.dropFirst())
+        return flags & 1 != 0 || data.count > size
+    }
+}
+
+struct NovaPhoto: Identifiable, Equatable { var id: String; var data: Data }
+
 /// Nối Bluetooth với máy chạy Nova OS để điều khiển.
 final class NovaBLE: NSObject, ObservableObject {
     enum Link: Equatable { case off, idle, searching, connecting, ready }
@@ -60,6 +85,11 @@ final class NovaBLE: NSObject, ObservableObject {
     /// Tên tệp trên thẻ, theo thư mục "music", "photos", "videos".
     @Published private(set) var files: [String: [String]] = [:]
     @Published var message: String?
+    /// Ảnh đang tải từ thẻ nhớ (0...1), nil khi không tải.
+    @Published private(set) var progress: Double?
+    @Published var photo: NovaPhoto?
+    /// Đang chờ ảnh vừa bấm chụp từ app.
+    @Published private(set) var shooting = false
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
@@ -67,6 +97,9 @@ final class NovaBLE: NSObject, ObservableObject {
     private var packets = NovaPackets()
     private var attempt = 0
     private var stopped = false
+    private var file: NovaFile?
+    private var shotsBefore = 0
+    private var job = 0
 
     /// Chỉ xin quyền Bluetooth khi người dùng mở trang này.
     func open() {
@@ -94,6 +127,63 @@ final class NovaBLE: NSObject, ObservableObject {
     func loadFiles(_ dir: String) {
         files[dir] = nil
         send(["t": "ls", "dir": dir, "at": 0])
+    }
+
+    /// Chụp trên máy rồi tự tải ảnh về.
+    func shoot() {
+        guard let cam = state?.cam, !shooting, progress == nil else { return }
+        shotsBefore = cam.c
+        shooting = true
+        send(["t": "cam", "a": "shoot"])
+        job += 1
+        let mine = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self = self, self.job == mine, self.shooting else { return }
+            self.shooting = false
+            self.message = "Máy chưa chụp được ảnh. Hãy xem thông báo trên màn của máy rồi thử lại."
+        }
+    }
+
+    func pull(_ name: String) {
+        guard link == .ready else { return }
+        job += 1
+        file = nil
+        progress = 0
+        send(["t": "pull", "name": name])
+        watch(job, 0)
+    }
+
+    func cancelPull() {
+        job += 1
+        file = nil
+        progress = nil
+    }
+
+    /// Không thêm byte nào trong 10 giây thì bỏ.
+    private func watch(_ mine: Int, _ had: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self = self, self.job == mine, self.progress != nil else { return }
+            let now = self.file?.data.count ?? 0
+            if now > had { self.watch(mine, now) } else {
+                self.cancelPull()
+                self.message = "Tải ảnh bị ngắt. Hãy để điện thoại gần máy rồi thử lại."
+            }
+        }
+    }
+
+    private func receive(part: Data) {
+        guard var f = file else { return }
+        file = nil                                  // tránh sao chép cả vùng dữ liệu mỗi gói
+        let done = f.add(part)
+        guard done else {
+            let p = Double(f.data.count) / Double(max(f.size, 1))
+            if p - (progress ?? 0) >= 0.02 { progress = p }
+            file = f
+            return
+        }
+        job += 1
+        progress = nil
+        if f.data.count == f.size { photo = NovaPhoto(id: f.name, data: f.data) } else { message = "Ảnh tải về bị thiếu. Hãy thử lại." }
     }
 
     private func find(_ c: CBCentralManager) {
@@ -132,6 +222,22 @@ final class NovaBLE: NSObject, ObservableObject {
             }
             if s != state { state = s }
             link = .ready
+            if shooting, let cam = s.cam {
+                if cam.c != shotsBefore {
+                    shooting = false
+                    pull(cam.n)
+                } else if cam.st == 4 {
+                    shooting = false
+                    message = cam.err
+                }
+            }
+        case "file":
+            struct Head: Decodable { var name: String; var n: Int }
+            guard progress != nil, let h = try? d.decode(Head.self, from: data) else { return }
+            if h.n > 0, h.n <= 4 << 20 { file = NovaFile(name: h.name, size: h.n) } else {
+                cancelPull()
+                message = "Máy không đọc được ảnh này."
+            }
         case "ls":
             guard let l = try? d.decode(NovaList.self, from: data) else { return }
             let all = (l.at == 0 ? [] : files[l.dir] ?? []) + l.names
@@ -153,9 +259,9 @@ final class NovaBLE: NSObject, ObservableObject {
         name = "NovaOS-3F2A"
         link = .ready
         files = ["photos": ["ban-ngay.jpg", "binh-minh.jpg"], "music": ["Bài hát mẫu 1.mp3", "Bài hát mẫu 2.mp3"]]
-        state = NovaState(v: "0.3.0", bright: 80, vol: 55, bat: 84, sd: 2, wifi: false, notify: true, frame: false, screen: true,
+        state = NovaState(v: "0.5.0", bright: 80, vol: 55, bat: 84, sd: 2, wifi: false, notify: true, frame: false, screen: true,
                           hide: 64, wall: "ban-ngay.jpg", page: "home", m: .init(on: true, p: true, n: "Bài hát mẫu 1.mp3", pc: 34),
-                          ph: .init(link: 3, media: true, p: false, n: "Bài hát trên iPhone", by: "Ca sĩ mẫu"), th: "Đêm",
+                          ph: .init(link: 3, media: true, p: false, n: "Bài hát trên iPhone", by: "Ca sĩ mẫu"), cam: .init(ok: true, st: 2, c: 1, n: "anh-20261231-201500.jpg", err: ""), th: "Đêm",
                           ths: [["Đêm", "0E1318", "3ECF9B"], ["Hổ phách", "17110B", "F5A524"], ["Biển", "0A1424", "5AA9FF"],
                                 ["Sáng", "F1F4F3", "0C7F58"], ["Hoa đào", "1A1015", "FF8FB1"], ["Hoàng hôn", "171126", "FF9E64"]])
     }
@@ -195,6 +301,8 @@ extension NovaBLE: CBCentralManagerDelegate {
         peripheral = nil
         ctrl = nil
         state = nil
+        shooting = false
+        cancelPull()
         link = c.state == .poweredOn ? .idle : .off
         if !stopped, link == .idle { connect(p, c) }
     }
@@ -219,6 +327,7 @@ extension NovaBLE: CBPeripheralDelegate {
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
+        if let v = c.value, let flags = v.first, flags & 4 != 0 { receive(part: v); return }
         if let v = c.value, let whole = packets.add(v) { receive(whole) }
     }
 

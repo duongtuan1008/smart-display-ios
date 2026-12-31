@@ -48,7 +48,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.smartdisplay.watch
         PRODUCT_NAME: SmartWatch
-        MARKETING_VERSION: "1.0"
+        MARKETING_VERSION: "1.1"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
@@ -73,6 +73,7 @@ targets:
         UIBackgroundModes: [location, bluetooth-central]
         NSLocationAlwaysAndWhenInUseUsageDescription: App dùng vị trí để chỉ đường trên đồng hồ cả khi khóa màn hình.
         NSPhotoLibraryUsageDescription: App cần chọn ảnh để gửi lên đồng hồ.
+        NSPhotoLibraryAddUsageDescription: App lưu ảnh chụp từ Nova OS vào thư viện Ảnh.
         NSCameraUsageDescription: App dùng camera để quét mã QR trên mạch ESP khi thêm thiết bị.
         CFBundleURLTypes:
           - CFBundleURLName: com.smartdisplay.watch.pair

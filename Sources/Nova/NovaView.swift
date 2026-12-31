@@ -1,3 +1,4 @@
+import Photos
 import SwiftUI
 
 /// Màu tự chọn: từ nền và màu nhấn suy ra đủ bộ màu, chữ luôn tương phản với nền.
@@ -47,7 +48,11 @@ struct NovaView: View {
     @State private var picking: String?
     private let demo = ProcessInfo.processInfo.environment["NHA_PAGE"]?.hasPrefix("nova") == true
 
-    private static let tiles = ["Ứng dụng", "Ảnh", "Video", "Nhạc", "Tệp", "Wi-Fi", "Khung ảnh", "iPhone"]
+    /// Số bit trong `hide` và tên ô; bit 8 là Cài đặt, luôn hiện.
+    private static let tiles = [(0, "Ứng dụng"), (9, "Máy ảnh"), (1, "Ảnh"), (2, "Video"), (3, "Nhạc"), (4, "Tệp"), (5, "Wi-Fi"), (6, "Khung ảnh"), (7, "iPhone")]
+    /// Trang chỉ có từ Nova OS 0.5.
+    private static let newPages = [("camera", "Máy ảnh", "camera"), ("clock", "Đồng hồ", "timer"), ("calc", "Máy tính", "plusminus"),
+                                   ("draw", "Vẽ", "paintbrush"), ("game", "2048", "gamecontroller")]
     private static let pages = [("home", "Màn chính", "house"), ("apps", "Ứng dụng", "square.grid.2x2"), ("photos", "Ảnh", "photo"),
                                 ("videos", "Video", "film"), ("music", "Nhạc", "music.note"), ("frame", "Khung ảnh", "photo.on.rectangle"),
                                 ("phone", "iPhone", "iphone"), ("settings", "Cài đặt", "gearshape")]
@@ -61,6 +66,7 @@ struct NovaView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         if let s = ble.state {
+                            if let cam = s.cam, cam.ok { camera(cam) }
                             cardMusic(s)
                             if s.ph.media { phoneMusic(s) }
                             screen(s)
@@ -93,10 +99,15 @@ struct NovaView: View {
             vol = Double(s.vol)
         }
         .sheet(item: Binding(get: { picking.map(NovaDir.init) }, set: { picking = $0?.id })) { d in
-            NovaPicker(ble: ble, dir: d.id) { name in
-                if d.id == "music" { ble.send(["t": "music", "a": "play", "name": name]) } else { ble.send(["t": "wall", "name": name]) }
+            NovaPicker(ble: ble, dir: d.id == "music" ? "music" : "photos", title: d.id == "music" ? "Chọn bài" : d.id == "pull" ? "Chọn ảnh" : "Chọn hình nền") { name in
+                switch d.id {
+                case "music": ble.send(["t": "music", "a": "play", "name": name])
+                case "pull": ble.pull(name)
+                default: ble.send(["t": "wall", "name": name])
+                }
             }
         }
+        .background(Color.clear.sheet(item: $ble.photo) { NovaPhotoView(photo: $0) })
         .alert("Nova OS", isPresented: Binding(get: { ble.message != nil }, set: { if !$0 { ble.message = nil } })) {
             Button("Đóng", role: .cancel) {}
         } message: { Text(ble.message ?? "") }
@@ -147,6 +158,30 @@ struct NovaView: View {
                 NhaButton("Tìm máy", symbol: "magnifyingglass") { ble.open() }
             } else {
                 HStack { ProgressView(); Text(status).foregroundColor(Nha.dim) }
+            }
+        }
+        .foregroundColor(Nha.text)
+        .nhaCard()
+    }
+
+    // MARK: máy ảnh
+
+    private func camera(_ c: NovaState.Camera) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Máy ảnh", systemImage: "camera").font(.headline).foregroundColor(Nha.text)
+            if let p = ble.progress {
+                ProgressView(value: min(max(p, 0), 1)) { Text("Đang tải ảnh về điện thoại, \(Int(p * 100))%").font(.subheadline) }
+                Button("Dừng tải") { ble.cancelPull() }.frame(minHeight: 44)
+            } else if ble.shooting {
+                HStack(spacing: 10) { ProgressView(); Text(c.st == 1 ? "Đang mở camera…" : "Giữ yên máy, đang chụp…").foregroundColor(Nha.dim) }.frame(minHeight: 48)
+            } else {
+                Text("Ảnh lưu vào thẻ nhớ của máy rồi tự tải về đây.").font(.subheadline).foregroundColor(Nha.dim)
+                NhaButton("Chụp ảnh", symbol: "camera.fill") { ble.shoot() }
+                HStack {
+                    if !c.n.isEmpty { Button("Tải ảnh mới nhất") { ble.pull(c.n) }.frame(minHeight: 44) }
+                    Spacer()
+                    Button("Ảnh trên thẻ") { picking = "pull" }.frame(minHeight: 44)
+                }
             }
         }
         .foregroundColor(Nha.text)
@@ -280,8 +315,8 @@ struct NovaView: View {
     private func homeTiles(_ s: NovaState) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Ô trên màn hình chính").font(.headline).foregroundColor(Nha.text)
-            ForEach(Self.tiles.indices, id: \.self) { i in
-                toggle(Self.tiles[i], s.hide >> i & 1 == 0) { on in
+            ForEach(Self.tiles.filter { $0.0 != 9 || s.cam?.ok == true }, id: \.0) { i, name in
+                toggle(name, s.hide >> i & 1 == 0) { on in
                     let hide = on ? s.hide & ~(1 << i) : s.hide | 1 << i
                     ble.state?.hide = hide
                     ble.send(["t": "tiles", "hide": hide])
@@ -295,7 +330,7 @@ struct NovaView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Mở trang trên máy").font(.headline).foregroundColor(Nha.text)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                ForEach(Self.pages, id: \.0) { p in
+                ForEach(Self.pages + (s.cam == nil ? [] : Self.newPages.filter { $0.0 != "camera" || s.cam?.ok == true }), id: \.0) { p in
                     Button { ble.send(["t": "page", "p": p.0]) } label: {
                         VStack(spacing: 6) {
                             Image(systemName: p.2).font(.title3).foregroundColor(s.page == p.0 ? .white : Nha.blue)
@@ -336,6 +371,7 @@ private struct NovaDir: Identifiable { var id: String }
 private struct NovaPicker: View {
     @ObservedObject var ble: NovaBLE
     var dir: String
+    var title: String
     var choose: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -353,11 +389,58 @@ private struct NovaPicker: View {
                     }
                 } else { ProgressView("Đang đọc thẻ nhớ…") }
             }
-            .navigationTitle(dir == "music" ? "Chọn bài" : "Chọn hình nền")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Đóng") { dismiss() } } }
         }
         .navigationViewStyle(.stack)
         .onAppear { ble.loadFiles(dir) }
+    }
+}
+
+/// Ảnh vừa tải từ máy, có nút lưu vào ứng dụng Ảnh.
+private struct NovaPhotoView: View {
+    var photo: NovaPhoto
+    @State private var saved = false
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 16) {
+                if let image = UIImage(data: photo.data) {
+                    Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: .infinity).accessibilityLabel(photo.id)
+                    Text("\(Int(image.size.width * image.scale)) x \(Int(image.size.height * image.scale)), \(photo.data.count / 1024) KB")
+                        .font(.footnote).foregroundColor(Nha.dim)
+                } else {
+                    Text("Ảnh bị hỏng.").foregroundColor(Nha.dim).frame(maxHeight: .infinity)
+                }
+                if let e = error { Text(e).font(.subheadline).foregroundColor(.red).multilineTextAlignment(.center) }
+                if saved { Label("Đã lưu vào ứng dụng Ảnh", systemImage: "checkmark.circle.fill").foregroundColor(Nha.text).frame(minHeight: 48) } else {
+                    NhaButton("Lưu vào Ảnh", symbol: "square.and.arrow.down") { save() }
+                }
+            }
+            .padding(16)
+            .background(Nha.page.ignoresSafeArea())
+            .navigationTitle(photo.id)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Đóng") { dismiss() } } }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func save() {
+        let data = photo.data
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { error = "Hãy cho phép app thêm ảnh trong Cài đặt của iPhone." }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+            }) { ok, _ in
+                DispatchQueue.main.async { if ok { saved = true; error = nil } else { error = "Không lưu được ảnh." } }
+            }
+        }
     }
 }
