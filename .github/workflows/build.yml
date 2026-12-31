@@ -31,6 +31,10 @@ jobs:
         run: |
           xcrun swiftc -O -o ble-check Sources/Nha/NhaBleCrypto.swift Tests/ble/main.swift
           ./ble-check Tests/ble/vectors.txt
+      - name: Kiểm tra ghép gói Nova OS
+        run: |
+          xcrun swiftc -O -o nova-check Sources/Nova/NovaBLE.swift Tests/nova/main.swift
+          ./nova-check
       - name: Kiểm tra máy chủ nhà
         run: python3 may-chu-nha/kiem_thu.py
       - name: Build (chưa ký)
@@ -102,7 +106,7 @@ jobs:
           curl -sf localhost:8080/api/esps -H "Authorization: Bearer $TOKEN" || true; sleep 3
           FAN=$(curl -sf localhost:8080/api/devices -H "Authorization: Bearer $TOKEN" | python3 -c "import json,sys;print(next(d['id'] for d in json.load(sys.stdin)['devices'] if d.get('look')=='fan'))")
           for B in '{"on":true}' '{"level":67}'; do curl -s localhost:8080/api/devices/$FAN/set -H "Authorization: Bearer $TOKEN" -d "$B"; done
-          for PAGE in welcome login home dark edit control screen stats notices settings add devices esp camera; do
+          for PAGE in welcome login home dark edit control screen stats notices settings add devices esp camera nova nova2; do
             xcrun simctl terminate "$UDID" com.smartdisplay.watch || true
             SIMCTL_CHILD_NHA_PAGE=$PAGE xcrun simctl launch "$UDID" com.smartdisplay.watch -demo
             sleep 14

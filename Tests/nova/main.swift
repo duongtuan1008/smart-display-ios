@@ -1,0 +1,21 @@
+import Foundation
+
+func check(_ ok: Bool, _ what: String) { if !ok { print("LỖI:", what); exit(1) } }
+
+// Trạng thái thật lấy từ bản giả lập Nova OS, chia gói như firmware.
+let json = #"{"t":"st","v":"0.3.0","bright":80,"vol":100,"bat":84,"sd":2,"wifi":false,"notify":true,"frame":false,"screen":true,"hide":64,"wall":"","page":"home","m":{"on":true,"p":true,"n":"Bài hát mẫu.mp3","pc":34},"ph":{"link":1,"media":false,"p":true,"n":"Bài hát mẫu số một","by":"Ca sĩ mẫu"},"th":"Đêm","ths":[["Đêm","0E1318","3ECF9B"],["Hổ phách","17110B","F5A524"],["Biển","0A1424","5AA9FF"],["Sáng","F1F4F3","0C7F58"],["Giấy cũ","F4ECDC","9A3B1E"],["Hoa đào","1A1015","FF8FB1"],["Hoàng hôn","171126","FF9E64"],["Rừng thông","0F1610","A3D65C"]]}"#
+let bytes = Data(json.utf8)
+var p = NovaPackets()
+check(p.add(Data([1, 65])) == nil, "gói cuối không có gói đầu")
+for size in [19, 100, 243, 5000] {
+    var out: Data?, at = 0
+    while at < bytes.count {
+        let end = min(at + size, bytes.count)
+        out = p.add(Data([(end == bytes.count ? 1 : 0) | (at == 0 ? 2 : 0)]) + bytes[at..<end])
+        at = end
+    }
+    check(out == bytes, "ghép gói \(size) byte")
+}
+let s = try JSONDecoder().decode(NovaState.self, from: bytes)
+check(s.v == "0.3.0" && s.ths.count >= 4 && s.ths[0].count == 3 && s.hide == 64, "đọc trạng thái")
+print("Nova OS: đạt")

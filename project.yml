@@ -42,7 +42,7 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "15.0"
-    sources: [Sources/Watch, Sources/Nha, WatchApp, Assets.xcassets]
+    sources: [Sources/Watch, Sources/Nha, Sources/Nova, WatchApp, Assets.xcassets]
     scheme: {}
     settings:
       base:
