@@ -4,7 +4,6 @@ import SwiftUI
 struct NhaGate: View {
     @ObservedObject var store: NhaStore
     var pairWaiting: Bool
-    var openNova: () -> Void
     var openWatch: () -> Void
     @State private var started = ProcessInfo.processInfo.environment["NHA_PAGE"] == "login"
     @State private var guide = false
@@ -19,7 +18,6 @@ struct NhaGate: View {
                         NhaLogo(size: 84).foregroundColor(Nha.blue).padding(.top, 36)
                         content
                         Button(action: openWatch) { Label("Dùng đồng hồ", systemImage: "applewatch").frame(minHeight: 44) }
-                        Button(action: openNova) { Label("Điều khiển Nova OS", systemImage: "display").frame(minHeight: 44) }
                     }
                     .padding(.horizontal, 24)
                     .padding(.bottom, 24)
@@ -48,7 +46,6 @@ struct NhaGate: View {
                     .background(Color.white.opacity(0.2), in: Capsule())
             }
             Button(action: openWatch) { Label("Dùng đồng hồ", systemImage: "applewatch").font(.headline).frame(minHeight: 44) }
-            Button(action: openNova) { Label("Điều khiển Nova OS", systemImage: "display").font(.headline).frame(minHeight: 44) }
         }
         .buttonStyle(.plain)
         .foregroundColor(.white)

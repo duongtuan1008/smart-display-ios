@@ -33,7 +33,7 @@ jobs:
           ./ble-check Tests/ble/vectors.txt
       - name: Kiểm tra ghép gói Nova OS
         run: |
-          xcrun swiftc -O -o nova-check Sources/Nova/NovaBLE.swift Tests/nova/main.swift
+          xcrun swiftc -O -o nova-check NovaApp/NovaBLE.swift Tests/nova/main.swift
           ./nova-check
       - name: Kiểm tra máy chủ nhà
         run: python3 may-chu-nha/kiem_thu.py
@@ -53,6 +53,44 @@ jobs:
           rm -rf WPayload && mkdir -p WPayload/Payload
           cp -R build-watch/Build/Products/Release-iphoneos/SmartWatch.app WPayload/Payload/
           (cd WPayload && zip -qry ../SmartWatch.ipa Payload)
+      - name: Build app Nova OS (iOS 15)
+        run: |
+          xcodebuild -project SmartDisplay.xcodeproj -scheme NovaOS -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build-nova \
+            CODE_SIGNING_ALLOWED=NO build
+          rm -rf NPayload && mkdir -p NPayload/Payload
+          cp -R build-nova/Build/Products/Release-iphoneos/NovaOS.app NPayload/Payload/
+          (cd NPayload && zip -qry ../NovaOS.ipa Payload)
+      - name: Chụp giao diện Nova OS trên máy ảo
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          xcodebuild -project SmartDisplay.xcodeproj -scheme NovaOS -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-nova-sim \
+            CODE_SIGNING_ALLOWED=NO build
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];l=[(r,x) for r,v in sorted(d.items(),reverse=True) if 'iOS' in r for x in v if x['name'].startswith('iPhone')];print(next((x['udid'] for r,x in l if 'SE' in x['name']),l[0][1]['udid']))")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryLevel 100 || true
+          xcrun simctl install "$UDID" build-nova-sim/Build/Products/Debug-iphonesimulator/NovaOS.app
+          for MODE in dark light; do
+            xcrun simctl ui "$UDID" appearance $MODE
+            for PAGE in control camera look more connect; do
+              xcrun simctl terminate "$UDID" com.smartdisplay.novaos || true
+              SIMCTL_CHILD_NOVA_PAGE=$PAGE xcrun simctl launch "$UDID" com.smartdisplay.novaos
+              sleep 10
+              xcrun simctl io "$UDID" screenshot NovaOS-ui-$MODE-$PAGE.png
+            done
+          done
+          xcrun simctl terminate "$UDID" com.smartdisplay.novaos || true
+          xcrun simctl io "$UDID" screenshot NovaOS-ui-home.png
+          xcrun simctl shutdown "$UDID"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NovaOS-ipa
+          path: |
+            NovaOS.ipa
+            NovaOS-ui-*.png
       - name: Chụp ảnh giao diện SmartWatch trên máy ảo
         continue-on-error: true
         timeout-minutes: 15
@@ -106,7 +144,7 @@ jobs:
           curl -sf localhost:8080/api/esps -H "Authorization: Bearer $TOKEN" || true; sleep 3
           FAN=$(curl -sf localhost:8080/api/devices -H "Authorization: Bearer $TOKEN" | python3 -c "import json,sys;print(next(d['id'] for d in json.load(sys.stdin)['devices'] if d.get('look')=='fan'))")
           for B in '{"on":true}' '{"level":67}'; do curl -s localhost:8080/api/devices/$FAN/set -H "Authorization: Bearer $TOKEN" -d "$B"; done
-          for PAGE in welcome login home dark edit control screen stats notices settings add devices esp camera nova nova2; do
+          for PAGE in welcome login home dark edit control screen stats notices settings add devices esp camera; do
             xcrun simctl terminate "$UDID" com.smartdisplay.watch || true
             SIMCTL_CHILD_NHA_PAGE=$PAGE xcrun simctl launch "$UDID" com.smartdisplay.watch -demo
             sleep 14

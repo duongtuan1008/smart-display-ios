@@ -42,13 +42,13 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "15.0"
-    sources: [Sources/Watch, Sources/Nha, Sources/Nova, WatchApp, Assets.xcassets]
+    sources: [Sources/Watch, Sources/Nha, WatchApp, Assets.xcassets]
     scheme: {}
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.smartdisplay.watch
         PRODUCT_NAME: SmartWatch
-        MARKETING_VERSION: "1.1"
+        MARKETING_VERSION: "1.2"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
@@ -73,7 +73,6 @@ targets:
         UIBackgroundModes: [location, bluetooth-central]
         NSLocationAlwaysAndWhenInUseUsageDescription: App dùng vị trí để chỉ đường trên đồng hồ cả khi khóa màn hình.
         NSPhotoLibraryUsageDescription: App cần chọn ảnh để gửi lên đồng hồ.
-        NSPhotoLibraryAddUsageDescription: App lưu ảnh chụp từ Nova OS vào thư viện Ảnh.
         NSCameraUsageDescription: App dùng camera để quét mã QR trên mạch ESP khi thêm thiết bị.
         CFBundleURLTypes:
           - CFBundleURLName: com.smartdisplay.watch.pair
@@ -81,3 +80,30 @@ targets:
         NSLocalNetworkUsageDescription: App nối với máy chủ nhà để xem camera và điều khiển thiết bị.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+  NovaOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources: [NovaApp]
+    scheme: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.smartdisplay.novaos
+        PRODUCT_NAME: NovaOS
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: NovaIcon
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: NovaApp/Info.plist
+      properties:
+        CFBundleDisplayName: Nova OS
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: vi
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSBluetoothAlwaysUsageDescription: App dùng Bluetooth để điều khiển máy Nova OS và tải ảnh từ máy về.
+        NSPhotoLibraryAddUsageDescription: App lưu ảnh chụp từ Nova OS vào thư viện Ảnh.

@@ -27,13 +27,11 @@ struct WatchTabs: View {
     /// Bản chụp ảnh tự động (-demo) mở thẳng trang đồng hồ, trừ khi đang chụp phần nhà.
     @State private var showWatch = ProcessInfo.processInfo.arguments.contains("-demo") && ProcessInfo.processInfo.environment["NHA_PAGE"] == nil
 
-    @State private var showNova = ProcessInfo.processInfo.environment["NHA_PAGE"]?.hasPrefix("nova") == true
-
     var body: some View {
         ZStack {
             Group {
                 if store.phase == .ready { tabs } else {
-                    NhaGate(store: store, pairWaiting: pair != nil, openNova: { showNova = true }) { showWatch = true }
+                    NhaGate(store: store, pairWaiting: pair != nil) { showWatch = true }
                 }
             }
             .accessibilityHidden(showWatch)
@@ -73,7 +71,6 @@ struct WatchTabs: View {
         .alert("Nhà", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
             Button("Đóng", role: .cancel) {}
         } message: { Text(store.message ?? "") }
-        .fullScreenCover(isPresented: $showNova) { NovaView { showNova = false }.nhaScheme() }
         .sheet(isPresented: $adding) { NhaAddView(store: store, pair: nil) }
         .background(
             // Link ghép mở từ app Camera hoặc Safari, chờ chủ nhà xác nhận.
@@ -94,7 +91,6 @@ struct WatchTabs: View {
             NhaHomeView(store: store, tab: $tab, hidden: showWatch, openWatch: { showWatch = true }) { adding = true }.tabItem { Label("Trang chủ", systemImage: "house.fill") }.tag(0)
             NhaStatsView(store: store).tabItem { Label("Thống kê", systemImage: "chart.bar.fill") }.tag(1)
             NhaNoticesView(store: store).tabItem { Label("Thông báo", systemImage: "bell.fill") }.badge(store.unread).tag(2)
-            NovaView().tabItem { Label("Nova", systemImage: "display") }.tag(3)
             NhaSettingsView(store: store, openWatch: { showWatch = true }) { adding = true }.tabItem { Label("Cài đặt", systemImage: "gearshape.fill") }.tag(4)
         }
     }
