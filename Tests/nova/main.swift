@@ -11,7 +11,8 @@ for size in [19, 100, 243, 5000] {
     var out: Data?, at = 0
     while at < bytes.count {
         let end = min(at + size, bytes.count)
-        out = p.add(Data([(end == bytes.count ? 1 : 0) | (at == 0 ? 2 : 0)]) + bytes[at..<end])
+        let flags: UInt8 = (end == bytes.count ? 1 : 0) | (at == 0 ? 2 : 0)
+        out = p.add(Data([flags]) + bytes[at..<end])
         at = end
     }
     check(out == bytes, "ghép gói \(size) byte")

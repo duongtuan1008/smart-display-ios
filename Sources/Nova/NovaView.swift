@@ -52,6 +52,8 @@ struct NovaView: View {
                                 ("videos", "Video", "film"), ("music", "Nhạc", "music.note"), ("frame", "Khung ảnh", "photo.on.rectangle"),
                                 ("phone", "iPhone", "iphone"), ("settings", "Cài đặt", "gearshape")]
 
+    init(close: (() -> Void)? = nil) { self.close = close }
+
     var body: some View {
         VStack(spacing: 0) {
             header
