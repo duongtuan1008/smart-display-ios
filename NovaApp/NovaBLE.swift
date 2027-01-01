@@ -4,7 +4,10 @@ import SwiftUI
 /// Trạng thái Nova OS gửi về mỗi khi có thay đổi (main/ui/ui_remote.c trong firmware).
 struct NovaState: Decodable, Equatable {
     struct Music: Decodable, Equatable { var on: Bool; var p: Bool; var n: String; var pc: Int }
-    struct Phone: Decodable, Equatable { var link: Int; var media: Bool; var p: Bool; var n: String; var by: String }
+    struct Phone: Decodable, Equatable { var link: Int; var media: Bool; var p: Bool; var n: String; var by: String
+        /// Nova OS 0.6.1 trở lên: app đang phát trên iPhone có cho tua không.
+        var seek: Bool?
+    }
     var v: String
     var bright: Int
     var vol: Int
@@ -29,6 +32,8 @@ struct NovaState: Decodable, Equatable {
     /// Wi-Fi của máy. st: 3 là đã nối.
     struct Net: Decodable, Equatable { var on: Bool; var st: Int; var id: String }
     var net: Net?
+    /// Nova OS 0.7 trở lên, điều khiển từ xa: 0 tắt, 1 chưa đăng nhập máy chủ, 2 đang nối, 3 sẵn sàng, 4 máy chủ cần cập nhật.
+    var far: Int?
     var th: String
     /// [tên, màu nền, màu nhấn]
     var ths: [[String]]
@@ -96,6 +101,14 @@ final class NovaBLE: NSObject, ObservableObject {
     @Published var photo: NovaPhoto?
     /// Đang chờ ảnh vừa bấm chụp từ app.
     @Published private(set) var shooting = false
+    /// Đang điều khiển qua máy chủ nhà thay vì Bluetooth.
+    @Published private(set) var far = false
+    /// Lý do chưa thấy máy khi điều khiển từ xa.
+    @Published private(set) var farNote = ""
+    @Published private(set) var signedIn = NovaSession.load() != nil
+    private var api: NovaFarAPI?
+    private var board: NovaFarAPI.Board?
+    private var loop: Task<Void, Never>?
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
@@ -125,10 +138,117 @@ final class NovaBLE: NSObject, ObservableObject {
     func close() {
         stopped = true
         central?.stopScan()
+        attempt += 1
         if let p = peripheral { central?.cancelPeripheralConnection(p) } else if link != .off { link = .idle }
     }
 
+    // MARK: từ xa
+
+    @MainActor func farLogin(_ url: String, _ name: String, _ password: String, _ code: String) async throws {
+        guard let base = NovaFarAPI.address(url) else {
+            throw NovaFarError(text: "Địa chỉ không đúng. Ngoài mạng nhà thì địa chỉ phải bắt đầu bằng https://.")
+        }
+        var a = NovaFarAPI(base: base)
+        try await a.login(name, password, code)
+        NovaSession.save(a)
+        signedIn = true
+    }
+
+    @MainActor func farLogout() {
+        if let a = NovaSession.load() { Task { _ = try? await a.call("logout", [:]) } }
+        NovaSession.save(nil)
+        signedIn = false
+        if far { farStop() }
+    }
+
+    @MainActor func farStart() {
+        guard let a = NovaSession.load() else { signedIn = false; return }
+        close()
+        loop?.cancel()
+        api = a
+        board = nil
+        state = nil
+        far = true
+        link = .connecting
+        farNote = "Đang nối máy chủ nhà…"
+        loop = Task { await self.farLoop(a) }
+    }
+
+    /// Về lại Bluetooth.
+    @MainActor func farStop() {
+        loop?.cancel()
+        loop = nil
+        far = false
+        farNote = ""
+        state = nil
+        files = [:]
+        shooting = false
+        link = central?.state == .poweredOn ? .idle : .off
+        open()
+    }
+
+    /// App xuống nền thì thôi hỏi máy chủ, mở lại thì nối tiếp.
+    @MainActor func farPause(_ pause: Bool) {
+        guard far else { return }
+        if pause { loop?.cancel(); loop = nil } else if loop == nil { farStart() }
+    }
+
+    @MainActor private func farLoop(_ a: NovaFarAPI) async {
+        var replySeq: Int?
+        while !Task.isCancelled {
+            var wait: UInt64 = 800
+            do {
+                if board == nil {
+                    let all = try await a.boards()
+                    board = all.first { $0.online } ?? all.first
+                    if Task.isCancelled { return }
+                }
+                if let b = board {
+                    name = b.id
+                    let l = try await a.look(b)
+                    if Task.isCancelled { return }
+                    if l.online, let s = l.state { receive(s) } else {
+                        state = nil
+                        link = .connecting
+                        farNote = "Máy đang tắt hoặc mất Wi-Fi. App tự nối lại khi máy lên mạng."
+                        board = nil
+                        wait = 3000
+                    }
+                    if let seen = replySeq, seen != l.replySeq, let r = l.reply { receive(r) }
+                    replySeq = l.replySeq
+                } else {
+                    farNote = "Chưa thấy máy nào. Trên máy, mở ô Nhà và đăng nhập cùng tài khoản này, rồi bật Điều khiển từ xa trong Cài đặt."
+                    wait = 3000
+                }
+            } catch {
+                if Task.isCancelled { return }
+                let e = error as? NovaFarError
+                state = nil
+                link = .connecting
+                farNote = e?.text ?? "Không nối được với máy chủ nhà."
+                board = nil
+                if e?.status == 401 {
+                    NovaSession.save(nil)
+                    signedIn = false
+                    message = "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại."
+                    farStop()
+                    return
+                }
+                wait = 4000
+            }
+            try? await Task.sleep(nanoseconds: wait * 1_000_000)
+        }
+    }
+
+    private func farSend(_ object: [String: Any]) {
+        guard let a = api, let b = board else { return }
+        Task { @MainActor in
+            do { try await a.send(b, object) } catch { message = (error as? NovaFarError)?.text ?? "Máy chưa nhận được lệnh." }
+        }
+    }
+
     func send(_ object: [String: Any]) {
+        if far { farSend(object); return }
         guard let p = peripheral, let c = ctrl, let data = try? JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes) else { return }
         guard data.count <= 512 else { message = "Nội dung quá dài."; return }
         p.writeValue(data, for: c, type: .withResponse)
@@ -155,7 +275,7 @@ final class NovaBLE: NSObject, ObservableObject {
     }
 
     func pull(_ name: String) {
-        guard link == .ready else { return }
+        guard link == .ready, !far else { return }
         job += 1
         file = nil
         progress = 0
@@ -236,7 +356,7 @@ final class NovaBLE: NSObject, ObservableObject {
             if shooting, let cam = s.cam {
                 if cam.c != shotsBefore {
                     shooting = false
-                    pull(cam.n)
+                    if far { message = "Đã chụp và lưu vào thẻ nhớ của máy. Dùng Bluetooth khi ở gần để tải ảnh về." } else { pull(cam.n) }
                 } else if cam.st == 4 {
                     shooting = false
                     message = cam.err
@@ -270,11 +390,11 @@ final class NovaBLE: NSObject, ObservableObject {
         name = "NovaOS-3F2A"
         link = .ready
         files = ["photos": ["ban-ngay.jpg", "binh-minh.jpg"], "music": ["Bài hát mẫu 1.mp3", "Bài hát mẫu 2.mp3"]]
-        state = NovaState(v: "0.6.0", bright: 80, vol: 55, bat: 84, sd: 2, wifi: false, notify: true, frame: false, screen: true,
+        state = NovaState(v: "0.7.0", bright: 80, vol: 55, bat: 84, sd: 2, wifi: false, notify: true, frame: false, screen: true,
                           hide: 64, wall: "ban-ngay.jpg", page: "home", m: .init(on: true, p: true, n: "Bài hát mẫu 1.mp3", pc: 34),
-                          ph: .init(link: 3, media: true, p: false, n: "Bài hát trên iPhone", by: "Ca sĩ mẫu"), cam: .init(ok: true, st: 2, c: 1, n: "anh-20261231-201500.jpg", err: ""),
+                          ph: .init(link: 3, media: true, p: false, n: "Bài hát trên iPhone", by: "Ca sĩ mẫu", seek: true), cam: .init(ok: true, st: 2, c: 1, n: "anh-20261231-201500.jpg", err: ""),
                           house: .init(st: 0, url: "https://nha.example", u: "", code: false, err: "Tên hoặc mật khẩu không đúng."),
-                          net: .init(on: true, st: 3, id: "Wi-Fi nhà"), th: "Đêm",
+                          net: .init(on: true, st: 3, id: "Wi-Fi nhà"), far: 3, th: "Đêm",
                           ths: [["Đêm", "0E1318", "3ECF9B"], ["Hổ phách", "17110B", "F5A524"], ["Biển", "0A1424", "5AA9FF"],
                                 ["Sáng", "F1F4F3", "0C7F58"], ["Hoa đào", "1A1015", "FF8FB1"], ["Hoàng hôn", "171126", "FF9E64"]])
     }
@@ -286,10 +406,12 @@ extension NovaBLE: CBCentralManagerDelegate {
         guard c.state == .poweredOn else {
             peripheral = nil
             ctrl = nil
+            if far { return }
             state = nil
             link = .off
             return
         }
+        if far { return }
         link = .idle
         if !stopped { find(c) }
     }
@@ -307,6 +429,7 @@ extension NovaBLE: CBCentralManagerDelegate {
 
     func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
         peripheral = nil
+        if far { return }
         link = .idle
         if (error as? CBError)?.code == .peerRemovedPairingInformation {
             UserDefaults.standard.removeObject(forKey: Self.lastKey)
@@ -319,6 +442,7 @@ extension NovaBLE: CBCentralManagerDelegate {
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
         peripheral = nil
         ctrl = nil
+        if far { return }
         state = nil
         shooting = false
         cancelPull()

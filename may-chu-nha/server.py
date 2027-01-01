@@ -27,6 +27,7 @@ import cap_nhat
 import esp
 import lich_su
 import man_hinh
+import nova
 import sql_nha
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -125,6 +126,7 @@ class App:
         self.sim_base = "http://127.0.0.1:%d" % self.sim.server_address[1]
         self.hub = camera.Hub()
         self.esp = esp.EspHub(self)
+        self.nova = nova.NovaHub()
         self.history = lich_su.History(self)
         self.sql = None
         self.setup_code = None
@@ -762,6 +764,49 @@ def api_log(app, h, user, body):
     return {"log": [dict(r) for r in app.all("SELECT at,who,what FROM log ORDER BY id DESC LIMIT 100")]}
 
 
+# ---------- bo Nova OS ----------
+NOVA_ID = re.compile(r"NovaOS-[0-9A-F]{4}")
+NO_NOVA = "Không tìm thấy bo Nova OS. Bo cần đăng nhập máy chủ này bằng tài khoản của bạn."
+
+
+def api_nova_sync(app, h, user, body):
+    name = body.get("id")
+    if not isinstance(name, str) or not NOVA_ID.fullmatch(name):
+        raise ApiError(400, "Dữ liệu gửi lên không hợp lệ.")
+    # Bo dang dung thi phien khong het han giua chung; bo tat qua 30 ngay thi phai dang nhap lai.
+    now = int(time.time())
+    app.run("UPDATE sessions SET expires=? WHERE token=? AND expires<?", now + SESSION_DAYS * 86400, token_hash(h.token()),
+            now + SESSION_DAYS * 43200)
+    out = app.nova.sync(user["id"], name, body)
+    # Kiem tra lai: tai khoan co the da bi khoa trong luc cho.
+    if not app.user_for(h.token()):
+        raise ApiError(401, "Bạn cần đăng nhập.")
+    return out
+
+
+def api_nova_list(app, h, user, body):
+    return {"boards": app.nova.list(user)}
+
+
+def api_nova_look(app, h, user, body, uid, name):
+    out = app.nova.look(user, uid, name)
+    if out is None:
+        raise ApiError(404, NO_NOVA)
+    return out
+
+
+def api_nova_do(app, h, user, body, uid, name):
+    cmd = nova.read_cmd(body)
+    if cmd is None:
+        raise ApiError(400, "Lệnh này không dùng được từ xa.")
+    sent = app.nova.put(user, uid, name, cmd)
+    if sent is None:
+        raise ApiError(404, NO_NOVA)
+    if not sent:
+        raise ApiError(503, "Bo Nova OS đang mất kết nối. Kiểm tra nguồn và Wi-Fi của bo.")
+    return {}
+
+
 # (phuong thuc, duong dan, ham, can dang nhap)
 ROUTES = [
     ("GET", r"/api/status", api_status, False),
@@ -798,6 +843,10 @@ ROUTES = [
     ("POST", r"/api/users/(\d{1,9})/delete", api_user_delete, True),
     ("POST", r"/api/users/(\d{1,9})/grant", api_grant, True),
     ("GET", r"/api/log", api_log, True),
+    ("POST", r"/api/nova/sync", api_nova_sync, True),
+    ("GET", r"/api/nova", api_nova_list, True),
+    ("GET", r"/api/nova/(\d{1,9})/(NovaOS-[0-9A-F]{4})", api_nova_look, True),
+    ("POST", r"/api/nova/(\d{1,9})/(NovaOS-[0-9A-F]{4})", api_nova_do, True),
 ]
 
 

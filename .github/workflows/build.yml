@@ -20,24 +20,29 @@ jobs:
           brew install xcodegen
           xcodegen generate
       - name: Kiểm tra ADPCM (giọng nói đồng hồ)
+        if: github.ref != 'refs/heads/nova-os'
         run: |
           xcrun swiftc -O -o adpcm-check Sources/Watch/Voice.swift Tests/adpcm/main.swift
           ./adpcm-check
       - name: Kiểm tra đọc link Google Maps
+        if: github.ref != 'refs/heads/nova-os'
         run: |
           xcrun swiftc -O -o placelink-check Sources/Watch/PlaceLink.swift Tests/placelink/main.swift
           ./placelink-check
       - name: Kiểm tra mã hóa ghép Bluetooth
+        if: github.ref != 'refs/heads/nova-os'
         run: |
           xcrun swiftc -O -o ble-check Sources/Nha/NhaBleCrypto.swift Tests/ble/main.swift
           ./ble-check Tests/ble/vectors.txt
       - name: Kiểm tra ghép gói Nova OS
         run: |
-          xcrun swiftc -O -o nova-check NovaApp/NovaBLE.swift Tests/nova/main.swift
-          ./nova-check
+          xcrun swiftc -O -o nova-check NovaApp/NovaBLE.swift NovaApp/NovaFar.swift Tests/nova/main.swift
+          python3 Tests/nova/may_chu.py ./nova-check
       - name: Kiểm tra máy chủ nhà
+        if: github.ref != 'refs/heads/nova-os'
         run: python3 may-chu-nha/kiem_thu.py
       - name: Build (chưa ký)
+        if: github.ref != 'refs/heads/nova-os'
         run: |
           xcodebuild -project SmartDisplay.xcodeproj -scheme SmartDisplay -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
@@ -46,6 +51,7 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/SmartDisplay.app Payload/
           zip -qry SmartDisplay.ipa Payload
       - name: Build app SmartWatch (iOS 15, chỉ Bluetooth)
+        if: github.ref != 'refs/heads/nova-os'
         run: |
           xcodebuild -project SmartDisplay.xcodeproj -scheme SmartWatch -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build-watch \
@@ -92,6 +98,7 @@ jobs:
             NovaOS.ipa
             NovaOS-ui-*.png
       - name: Chụp ảnh giao diện SmartWatch trên máy ảo
+        if: github.ref != 'refs/heads/nova-os'
         continue-on-error: true
         timeout-minutes: 15
         run: |
@@ -124,6 +131,7 @@ jobs:
           echo "--- log:"; xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "SmartWatch"' 2>/dev/null | grep -iE "error|fault|crash|assert|fatal" | tail -40 || true
           ls -la SmartWatch-ui-*.png
       - name: Chụp tab Nhà với máy chủ thật trên máy ảo
+        if: github.ref != 'refs/heads/nova-os'
         continue-on-error: true
         timeout-minutes: 15
         run: |

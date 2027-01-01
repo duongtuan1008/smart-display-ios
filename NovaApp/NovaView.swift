@@ -47,6 +47,8 @@ struct NovaView: View {
     @State private var accent = Color.orange
     @State private var note = ""
     @State private var picking: String?
+    @State private var signing = false
+    @Environment(\.scenePhase) private var phase
 
     /// Số bit trong `hide` và tên ô; bit 8 là Cài đặt, luôn hiện.
     private static let tiles = [(0, "Ứng dụng"), (9, "Máy ảnh"), (1, "Ảnh"), (2, "Video"), (3, "Nhạc"), (4, "Tệp"), (5, "Wi-Fi"), (6, "Khung ảnh"), (7, "iPhone"), (10, "Nhà")]
@@ -77,9 +79,10 @@ struct NovaView: View {
                     }
                     .tabItem { Label("Giao diện", systemImage: "paintpalette") }.tag(2)
                     page("Thêm", s) {
-                        NovaHouse(ble: ble, s: s)
+                        if !ble.far { NovaHouse(ble: ble, s: s) }
                         openPage(s)
                         sendNote
+                        farCard(s)
                         about(s)
                     }
                     .tabItem { Label("Thêm", systemImage: "ellipsis.circle") }.tag(3)
@@ -110,6 +113,10 @@ struct NovaView: View {
                 }
             }
         }
+        .onChange(of: phase) { p in
+            if p == .background { ble.farPause(true) } else if p == .active { ble.farPause(false) }
+        }
+        .background(Color.clear.sheet(isPresented: $signing) { NovaSignIn(ble: ble, url: ble.state?.house?.url ?? "", name: ble.state?.house?.u ?? "") })
         .background(Color.clear.sheet(item: $ble.photo) { NovaPhotoView(photo: $0) })
         .alert("Nova OS", isPresented: Binding(get: { ble.message != nil }, set: { if !$0 { ble.message = nil } })) {
             Button("Đóng", role: .cancel) {}
@@ -148,7 +155,7 @@ struct NovaView: View {
         case .idle: return "Chưa nối"
         case .searching: return "Đang tìm…"
         case .connecting: return "Đang nối \(ble.name)…"
-        case .ready: return "Đã nối \(ble.name)"
+        case .ready: return ble.far ? "Từ xa, \(ble.name)" : "Đã nối \(ble.name)"
         }
     }
 
@@ -157,6 +164,21 @@ struct NovaView: View {
             VStack(spacing: 20) {
                 Image("Logo").resizable().scaledToFit().frame(width: 112, height: 112).accessibilityHidden(true)
                 Text("Nova OS").font(.largeTitle.bold()).foregroundColor(Nova.text)
+                if ble.far {
+                    ProgressView()
+                    Text(ble.farNote).foregroundColor(Nova.text).multilineTextAlignment(.center)
+                    Button("Dùng Bluetooth") { ble.farStop() }.frame(minHeight: 44)
+                } else { nearby }
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 72)
+            .padding(.bottom, 24)
+        }
+        .frame(maxWidth: .infinity)
+        .background(Nova.page.ignoresSafeArea())
+    }
+
+    @ViewBuilder private var nearby: some View {
                 Text("Mở ô iPhone trên màn Nova OS và để điện thoại gần máy. Lần đầu, iPhone sẽ hỏi mã 6 số đang hiện trên màn của máy.")
                     .foregroundColor(Nova.dim).multilineTextAlignment(.center)
                 if ble.link == .off {
@@ -166,13 +188,38 @@ struct NovaView: View {
                 } else {
                     HStack(spacing: 10) { ProgressView(); Text(status).foregroundColor(Nova.text) }.frame(minHeight: 50)
                 }
+                Button("Điều khiển từ xa qua máy chủ nhà") { if ble.signedIn { ble.farStart() } else { signing = true } }.frame(minHeight: 44)
+    }
+
+    private func farCard(_ s: NovaState) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Điều khiển từ xa").font(.headline).foregroundColor(Nova.text)
+            if ble.far {
+                Text("Đang điều khiển qua máy chủ nhà. Đổi Wi-Fi, đăng nhập và tải ảnh cần Bluetooth khi ở gần.").font(.subheadline).foregroundColor(Nova.dim)
+                HStack {
+                    Button("Dùng Bluetooth") { ble.farStop() }.frame(minHeight: 44)
+                    Spacer()
+                    Button("Đăng xuất") { ble.farLogout() }.frame(minHeight: 44)
+                }
+            } else if let far = s.far {
+                toggle("Cho phép điều khiển từ xa", far != 0) { ble.send(["t": "set", "k": "far", "v": $0]) }
+                Text(["Đang tắt trên máy.", "Máy cần đăng nhập máy chủ nhà ở mục trên.", "Máy đang nối máy chủ nhà…",
+                      "Máy đã sẵn sàng, bật nguồn là tự nối lại.", "Máy chủ nhà cần cập nhật."][min(max(far, 0), 4)])
+                    .font(.subheadline).foregroundColor(Nova.dim)
+                if ble.signedIn {
+                    HStack {
+                        Button("Thử điều khiển qua mạng") { ble.farStart() }.frame(minHeight: 44)
+                        Spacer()
+                        Button("Đăng xuất") { ble.farLogout() }.frame(minHeight: 44)
+                    }
+                } else {
+                    Button("Đăng nhập trên iPhone này") { signing = true }.frame(minHeight: 44)
+                }
+            } else {
+                Text("Máy đang chạy Nova OS \(s.v). Mục này cần từ bản 0.7 trở lên.").font(.subheadline).foregroundColor(Nova.dim)
             }
-            .padding(.horizontal, 28)
-            .padding(.top, 72)
-            .padding(.bottom, 24)
         }
-        .frame(maxWidth: .infinity)
-        .background(Nova.page.ignoresSafeArea())
+        .novaCard()
     }
 
     private func noCamera(_ s: NovaState) -> some View {
@@ -199,13 +246,13 @@ struct NovaView: View {
             } else if ble.shooting {
                 HStack(spacing: 10) { ProgressView(); Text(c.st == 1 ? "Đang mở camera…" : "Giữ yên máy, đang chụp…").foregroundColor(Nova.dim) }.frame(minHeight: 48)
             } else {
-                Text("Ảnh lưu vào thẻ nhớ của máy rồi tự tải về đây.").font(.subheadline).foregroundColor(Nova.dim)
+                Text(ble.far ? "Ảnh lưu vào thẻ nhớ của máy. Tải về khi nối Bluetooth." : "Ảnh lưu vào thẻ nhớ của máy rồi tự tải về đây.").font(.subheadline).foregroundColor(Nova.dim)
                 NovaButton("Chụp ảnh", symbol: "camera.fill") { ble.shoot() }
-                HStack {
+                if !ble.far { HStack {
                     if !c.n.isEmpty { Button("Tải ảnh mới nhất") { ble.pull(c.n) }.frame(minHeight: 44) }
                     Spacer()
                     Button("Ảnh trên thẻ") { picking = "pull" }.frame(minHeight: 44)
-                }
+                } }
             }
         }
         .foregroundColor(Nova.text)
@@ -260,11 +307,19 @@ struct NovaView: View {
             Label("Nhạc trên iPhone", systemImage: "iphone").font(.subheadline.weight(.semibold)).foregroundColor(Nova.dim)
             song(s.ph.n.isEmpty ? "Chưa phát bài nào" : s.ph.n, s.ph.by)
             HStack {
+                if s.ph.seek == true {
+                    round("gobackward", "Tua lùi", ["t": "phone", "a": "back"])
+                    Spacer()
+                }
                 round("backward.fill", "Bài trước", ["t": "phone", "a": "prev"])
                 Spacer()
                 round(s.ph.p ? "pause.fill" : "play.fill", s.ph.p ? "Tạm dừng" : "Phát", main: true, ["t": "phone", "a": "toggle"])
                 Spacer()
                 round("forward.fill", "Bài sau", ["t": "phone", "a": "next"])
+                if s.ph.seek == true {
+                    Spacer()
+                    round("goforward", "Tua nhanh", ["t": "phone", "a": "fwd"])
+                }
             }
         }
         .novaCard()
@@ -295,7 +350,7 @@ struct NovaView: View {
             slider("sun.max.fill", "Độ sáng màn hình", $bright, 5...100, "bright")
             toggle("Hiện thông báo điện thoại", s.notify) { ble.send(["t": "set", "k": "notify", "v": $0]) }
             toggle("Tự bật khung ảnh khi để yên", s.frame) { ble.send(["t": "set", "k": "frame", "v": $0]) }
-            toggle("Phát Wi-Fi để chép tệp", s.wifi) { ble.send(["t": "set", "k": "wifi", "v": $0]) }
+            if !ble.far { toggle("Phát Wi-Fi để chép tệp", s.wifi) { ble.send(["t": "set", "k": "wifi", "v": $0]) } }
         }
         .novaCard()
     }
@@ -354,7 +409,7 @@ struct NovaView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Mở trang trên máy").font(.headline).foregroundColor(Nova.text)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                ForEach(Self.pages + (s.cam == nil ? [] : Self.newPages.filter { $0.0 != "camera" || s.cam?.ok == true }) + (s.house == nil ? [] : [("house", "Nhà", "house.and.flag")]), id: \.0) { p in
+                ForEach(Self.pages + (s.cam == nil ? [] : Self.newPages.filter { $0.0 != "camera" || s.cam?.ok == true }) + (s.house == nil ? [] : [("house", "Nhà", "house")]) + (s.ph.seek == nil ? [] : [("media", "Nhạc iPhone", "music.note.list")]), id: \.0) { p in
                     Button { ble.send(["t": "page", "p": p.0]) } label: {
                         VStack(spacing: 6) {
                             Image(systemName: p.2).font(.title3).foregroundColor(s.page == p.0 ? Nova.onAccent : Nova.accent)
@@ -404,6 +459,7 @@ private struct NovaHouse: View {
         !trim(url).isEmpty && !trim(name).isEmpty && !pass.isEmpty && s.house?.st != 1
     }
     private func trim(_ t: String) -> String { t.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var login: String { trim(name).precomposedStringWithCanonicalMapping }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -428,7 +484,15 @@ private struct NovaHouse: View {
             if name.isEmpty { name = s.house?.u ?? "" }
         }
         .onChange(of: s.house?.st) { st in
-            if st == 2 { pass = ""; code = ""; show = false }
+            guard st == 2 else { return }
+            // Đăng nhập luôn cho app để điều khiển từ xa. Mã 6 số chỉ dùng được một lần nên trường hợp đó phải đăng nhập riêng.
+            if !ble.signedIn, !pass.isEmpty, code.isEmpty {
+                let (u, n, p) = (url, login, pass)
+                Task { try? await ble.farLogin(u, n, p, "") }
+            }
+            pass = ""
+            code = ""
+            show = false
         }
     }
 
@@ -456,7 +520,7 @@ private struct NovaHouse: View {
         } else {
             if !h.err.isEmpty { Text(h.err).font(.subheadline.weight(.semibold)).foregroundColor(Nova.text) }
             NovaButton("Đăng nhập", symbol: "house") {
-                ble.send(["t": "house", "a": "login", "url": trim(url), "name": trim(name).precomposedStringWithCanonicalMapping,
+                ble.send(["t": "house", "a": "login", "url": trim(url), "name": login,
                           "pass": pass, "code": trim(code)])
             }
             .disabled(!ready)
@@ -472,6 +536,62 @@ private struct NovaHouse: View {
             .padding(.horizontal, 12)
             .frame(minHeight: 48)
             .background(Nova.soft, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// Đăng nhập máy chủ nhà cho chính app, để điều khiển máy khi ở xa.
+private struct NovaSignIn: View {
+    @ObservedObject var ble: NovaBLE
+    @State var url: String
+    @State var name: String
+    @State private var pass = ""
+    @State private var code = ""
+    @State private var needCode = false
+    @State private var busy = false
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    TextField("Địa chỉ máy chủ, https://…", text: $url).keyboardType(.URL).textContentType(.URL)
+                    TextField("Tên đăng nhập", text: $name).textContentType(.username)
+                    SecureField("Mật khẩu", text: $pass).textContentType(.password)
+                    if needCode { TextField("Mã 6 số", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode) }
+                } footer: {
+                    Text("Dùng cùng tài khoản mà máy Nova OS đang đăng nhập, hoặc tài khoản chủ nhà.")
+                }
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+                if let e = error { Text(e).font(.subheadline.weight(.semibold)) }
+                Button(busy ? "Đang đăng nhập…" : "Đăng nhập") { go() }
+                    .disabled(busy || url.isEmpty || name.isEmpty || pass.isEmpty)
+            }
+            .navigationTitle("Điều khiển từ xa")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Đóng") { dismiss() } } }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func go() {
+        busy = true
+        error = nil
+        Task { @MainActor in
+            do {
+                try await ble.farLogin(url, name.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping, pass,
+                                       code.trimmingCharacters(in: .whitespaces))
+                pass = ""
+                dismiss()
+                if ble.state == nil { ble.farStart() }
+            } catch {
+                let e = error as? NovaFarError
+                if e?.needCode == true { needCode = true }
+                self.error = e?.text ?? "Không đăng nhập được."
+            }
+            busy = false
+        }
     }
 }
 

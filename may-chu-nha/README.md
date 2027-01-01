@@ -14,6 +14,9 @@ Chép thư mục này sang Pi rồi chạy `sh cai-raspberry-pi.sh`. Máy chủ 
 ## Xem từ mạng khác (4G, WiFi nơi khác)
 **Không mở cổng router tới máy chủ hay camera.** Tạo tài khoản chủ nhà trước, rồi chạy `sh mo-tu-xa.sh` trên Pi. Lệnh này cài Tailscale và bật Funnel: app vào nhà qua một địa chỉ HTTPS dạng `https://ten-may.ten-mang.ts.net`, iPhone không phải cài thêm gì. Ai biết địa chỉ cũng thấy được trang đăng nhập, nên hãy đặt mật khẩu dài và bật mã 6 số. Tắt: `sudo tailscale funnel reset`.
 
+## Điều khiển bo Nova OS từ xa
+Bo Nova OS 0.7 trở lên, sau khi đăng nhập máy chủ này, tự nối lại mỗi khi bật nguồn. App Nova OS đăng nhập cùng tài khoản (hoặc tài khoản chủ nhà) thì điều khiển được bo từ bất cứ đâu. Wi-Fi và tài khoản của bo chỉ đổi được khi ở gần bo.
+
 ## Ghi dữ liệu sang MariaDB/MySQL
 Trên Pi đã có cơ sở dữ liệu với các bảng `users, areas, devices, permissions, commands, sensors, readings, alerts`, chạy `sh noi-sql.sh`. Mỗi lần bật tắt là một dòng trong `readings`: 0 là tắt, đang bật thì là mức 1 đến 100, hoặc 1 nếu thiết bị không chỉnh mức được. Bảng `commands` ghi ai đã bấm.
 - Máy chủ ghi sang SQL: người dùng, khu vực, thiết bị, quyền, lệnh bật tắt, số đo và cảnh báo. Mật khẩu và khóa của mạch không được ghi sang.

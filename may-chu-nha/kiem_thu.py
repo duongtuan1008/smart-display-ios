@@ -13,6 +13,7 @@ import camera
 import camera_gia_lap
 import esp
 import man_hinh
+import nova
 import server
 import sql_nha
 
@@ -648,6 +649,110 @@ class Test(unittest.TestCase):
         self.assertEqual((status, jpeg[:2]), (200, b"\xff\xd8"))
         cam.shutdown()
         cam.server_close()
+
+
+class NovaTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.app = server.App(os.path.join(self.dir.name, "t.db"))
+        for name, role in (("chu", "owner"), ("an", "member"), ("binh", "member")):
+            self.app.run("INSERT INTO users(name,role,pw) VALUES(?,?,'x')", name, role)
+        self.web = server.make_server(self.app, "127.0.0.1", 0)
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        self.who = {}
+        for u in self.app.all("SELECT * FROM users"):
+            c = Client(self.web.server_address[1])
+            c.token, c.uid = self.app.new_session(u["id"]), u["id"]
+            self.who[u["name"]] = c
+        self.an = self.who["an"]
+        self.url = "/api/nova/%d/NovaOS-3F2A" % self.an.uid
+
+    def tearDown(self):
+        self.web.shutdown()
+        self.web.server_close()
+        self.app.sim.shutdown()
+        self.app.sim.server_close()
+        self.app.db.close()
+        self.dir.cleanup()
+
+    def sync(self, **more):
+        return self.an.call("/api/nova/sync", dict({"id": "NovaOS-3F2A"}, **more))
+
+    def later(self, **more):
+        box = []
+
+        def go():
+            try:
+                box.append(self.sync(**more))
+            except OSError:         # bai thu xong truoc khi het gio cho
+                pass
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        time.sleep(0.2)
+        return lambda: (t.join(10), box[0])[1]
+
+    def test_commands_reach_the_board(self):
+        self.assertEqual(self.sync()[1], {"cmds": [], "watch": False, "need": True})
+        wait = self.later(st={"v": "0.7.0", "vol": 5})
+        began = time.monotonic()
+        self.assertEqual(self.an.call(self.url, {"t": "vol", "v": 30})[0], 200)
+        status, out = wait()
+        self.assertEqual((status, [json.loads(c) for c in out["cmds"]], out["watch"]), (200, [{"t": "vol", "v": 30}], True))
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertEqual(self.sync(st={"v": "0.7.0", "vol": 30}, re={"t": "ls"})[1]["cmds"], [])
+        seen = self.an.call(self.url)[1]
+        self.assertEqual((seen["online"], seen["st"]["vol"], seen["re"], seen["rseq"]), (True, 30, {"t": "ls"}, 1))
+        self.assertEqual(self.an.call("/api/nova")[1]["boards"], [{"user": self.an.uid, "id": "NovaOS-3F2A", "online": True, "v": "0.7.0"}])
+
+    def test_opening_the_app_wakes_the_board(self):
+        wait = self.later(st={"vol": 1})
+        seen = []
+        t = threading.Thread(target=lambda: seen.append(self.an.call(self.url)[1]))
+        t.start()
+        self.assertTrue(wait()[1]["watch"])
+        self.sync(st={"vol": 2})
+        t.join(5)
+        self.assertEqual(seen[0]["st"]["vol"], 2)
+
+    def test_only_same_account_or_owner(self):
+        self.later(st={"v": "1"})
+        for path, body in ((self.url, None), (self.url, {"t": "get"})):
+            self.assertEqual(self.who["binh"].call(path, body)[0], 404)
+            self.assertEqual(self.who["chu"].call(path, body)[0], 200)
+            self.assertEqual(Client(self.an.port).call(path, body)[0], 401)
+        self.assertEqual(self.who["binh"].call("/api/nova")[1]["boards"], [])
+        self.assertEqual(Client(self.an.port).call("/api/nova/sync", {"id": "NovaOS-3F2A"})[0], 401)
+
+    def test_refuses_dangerous_or_bad_commands(self):
+        self.later(st={"v": "1"})
+        for body in ({"t": "net", "a": "forget"}, {"t": "house", "a": "logout"}, {"t": "set", "k": "net", "v": False}, {"t": ["get"]}, {"t": "set", "k": {}}, {"t": "note", "body": "\ud83d"},
+                     {"t": "pull"}, {}, {"t": "note", "body": "đ" * 300}):
+            self.assertEqual(self.an.call(self.url, body)[0], 400, body)
+        for name in ("NovaOS-xyz", "../x", None, 5):
+            self.assertEqual(self.an.call("/api/nova/sync", {"id": name})[0], 400)
+
+    def test_offline_and_stale(self):
+        self.sync()
+        board = self.app.nova.boards[self.an.uid, "NovaOS-3F2A"]
+        self.assertEqual(self.an.call(self.url, {"t": "get"})[0], 200)
+        board.cmds = [(at - nova.OLD - 1, c) for at, c in board.cmds]
+        self.assertEqual(self.sync(st={})[1]["cmds"], [], "lenh cu khong chay lai")
+        board.seen -= nova.SEEN + 1
+        self.assertEqual(self.an.call(self.url, {"t": "get"})[0], 503)
+        self.assertFalse(self.an.call(self.url)[1]["online"])
+
+    def test_many_boards_and_session_renewal(self):
+        for i in range(nova.MAX_BOARDS + 3):
+            self.an.call("/api/nova/sync", {"id": "NovaOS-%04X" % i})
+        self.assertEqual(len(self.an.call("/api/nova")[1]["boards"]), nova.MAX_BOARDS)
+        key = server.token_hash(self.an.token)
+        self.app.run("UPDATE sessions SET expires=? WHERE token=?", int(time.time()) + 3600, key)
+        self.sync()
+        self.assertGreater(self.app.one("SELECT expires FROM sessions WHERE token=?", key)["expires"], time.time() + 29 * 86400)
+        wait = self.later(st={"v": "1"})
+        self.app.run("UPDATE users SET disabled=1 WHERE id=?", self.an.uid)
+        self.who["chu"].call(self.url, {"t": "get"})
+        self.assertEqual(wait()[0], 401, "khoa tai khoan la bo mat quyen ngay")
 
 
 if __name__ == "__main__":

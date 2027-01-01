@@ -37,4 +37,35 @@ while pos < picture.count {
     pos = end
 }
 check(file.data == picture, "ghép tệp ảnh")
+check(s6.far == nil && s6.ph.seek == nil, "bản cũ không có điều khiển từ xa")
+
+// Điều khiển từ xa: nói chuyện với máy chủ thật do Tests/nova/may_chu.py mở, có một bo giả.
+for (text, want) in [("Admin.Ten.ts.net/", "https://admin.ten.ts.net"), ("192.168.1.5:8080", "http://192.168.1.5:8080"), ("http://8.8.8.8", nil),
+                     ("http://a.ts.net", nil), ("http://192.168.1.5.evil.com", nil), ("", nil)] as [(String, String?)] {
+    check(NovaFarAPI.address(text) == want, "địa chỉ \(text)")
+}
+func farTest(_ base: String) async throws {
+    var api = NovaFarAPI(base: base)
+    do { try await api.login("Tuấn", "sai mat khau", ""); check(false, "nhận mật khẩu sai") } catch let e as NovaFarError {
+        check(e.status == 401 && e.text == "Tên hoặc mật khẩu không đúng.", "câu báo sai mật khẩu: \(e.text)")
+    }
+    try await api.login("Tuấn", "mat khau \"dung\" 1", "")
+    let boards = try await api.boards()
+    check(boards.count == 1 && boards[0].online && boards[0].id == "NovaOS-3F2A", "danh sách bo")
+    try await api.send(boards[0], ["t": "vol", "v": 35])
+    try await Task.sleep(nanoseconds: 1_500_000_000)
+    let seen = try await api.look(boards[0])
+    let far = try JSONDecoder().decode(NovaState.self, from: seen.state ?? Data())
+    check(seen.online && far.vol == 35 && far.ph.n == "Bài hát mẫu số một", "bo nhận lệnh từ xa")
+    try await api.send(boards[0], ["t": "ls", "dir": "music", "at": 0])
+    try await Task.sleep(nanoseconds: 1_500_000_000)
+    let again = try await api.look(boards[0])
+    let songs = try JSONDecoder().decode(NovaList.self, from: again.reply ?? Data())
+    check(again.replySeq == seen.replySeq + 1 && songs.names == ["Bài.mp3"], "danh sách nhạc từ xa")
+    do { try await api.send(boards[0], ["t": "net", "a": "forget"]); check(false, "cho đổi Wi-Fi từ xa") } catch let e as NovaFarError { check(e.status == 400, "từ chối đổi Wi-Fi") }
+    _ = try await api.call("logout", [:])
+    do { _ = try await api.boards(); check(false, "còn dùng được sau khi đăng xuất") } catch let e as NovaFarError { check(e.status == 401, "đăng xuất") }
+}
+check(CommandLine.arguments.count == 2, "thiếu địa chỉ máy chủ thử")
+try await farTest(CommandLine.arguments[1])
 print("Nova OS: đạt")
