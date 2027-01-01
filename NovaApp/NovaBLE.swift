@@ -131,7 +131,14 @@ final class NovaBLE: NSObject, ObservableObject {
             central = CBCentralManager(delegate: self, queue: .main)
             return
         }
-        guard c.state == .poweredOn, peripheral == nil else { return }
+        guard c.state == .poweredOn else { return }
+        if let p = peripheral {
+            // Bluetooth đã được giữ trong lúc điều khiển từ xa: chỉ cần mở lại kênh điều khiển.
+            if link == .ready { return }
+            link = .connecting
+            if p.state == .connected { p.discoverServices([Self.service]) }
+            return
+        }
         find(c)
     }
 
@@ -163,7 +170,13 @@ final class NovaBLE: NSObject, ObservableObject {
 
     @MainActor func farStart() {
         guard let a = NovaSession.load() else { signedIn = false; return }
-        close()
+        // Không ngắt Bluetooth: thông báo và nhạc của iPhone chỉ đi qua đường này.
+        central?.stopScan()
+        attempt += 1
+        drops = 0
+        ctrl = nil
+        cancelPull()
+        hold()
         loop?.cancel()
         api = a
         board = nil
@@ -172,6 +185,16 @@ final class NovaBLE: NSObject, ObservableObject {
         link = .connecting
         farNote = "Đang nối máy chủ nhà…"
         loop = Task { await self.farLoop(a) }
+    }
+
+    /// Trong lúc điều khiển từ xa vẫn nhờ iOS giữ (hoặc nối lại) máy đã ghép.
+    private func hold() {
+        guard let c = central, c.state == .poweredOn, peripheral == nil, drops < 5,
+              let s = UserDefaults.standard.string(forKey: Self.lastKey), let id = UUID(uuidString: s),
+              let p = c.retrievePeripherals(withIdentifiers: [id]).first else { return }
+        peripheral = p
+        p.delegate = self
+        c.connect(p)
     }
 
     /// Về lại Bluetooth.
@@ -411,7 +434,7 @@ extension NovaBLE: CBCentralManagerDelegate {
             link = .off
             return
         }
-        if far { return }
+        if far { hold(); return }
         link = .idle
         if !stopped { find(c) }
     }
@@ -424,7 +447,7 @@ extension NovaBLE: CBCentralManagerDelegate {
         UserDefaults.standard.set(p.identifier.uuidString, forKey: Self.lastKey)
         packets = NovaPackets()
         linkedAt = Date()
-        p.discoverServices([Self.service])
+        if !far { p.discoverServices([Self.service]) }
     }
 
     func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
@@ -442,7 +465,11 @@ extension NovaBLE: CBCentralManagerDelegate {
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
         peripheral = nil
         ctrl = nil
-        if far { return }
+        if far {
+            drops = Date().timeIntervalSince(linkedAt) < 5 ? drops + 1 : 0
+            if (error as? CBError)?.code != .peerRemovedPairingInformation { hold() }
+            return
+        }
         state = nil
         shooting = false
         cancelPull()
@@ -463,6 +490,7 @@ extension NovaBLE: CBCentralManagerDelegate {
 
 extension NovaBLE: CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        if far { return }
         guard let s = p.services?.first(where: { $0.uuid == Self.service }) else {
             message = "Máy này không có Nova OS 0.3 trở lên."
             close()
@@ -472,6 +500,7 @@ extension NovaBLE: CBPeripheralDelegate {
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        if far { return }
         for c in service.characteristics ?? [] {
             if c.uuid == Self.ctrlID { ctrl = c }
             if c.uuid == Self.statID { p.setNotifyValue(true, for: c) }
@@ -480,6 +509,7 @@ extension NovaBLE: CBPeripheralDelegate {
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
+        if far { return }
         if let v = c.value, let flags = v.first, flags & 4 != 0 { receive(part: v); return }
         if let v = c.value, let whole = packets.add(v) { receive(whole) }
     }
@@ -490,7 +520,7 @@ extension NovaBLE: CBPeripheralDelegate {
     }
 
     func peripheral(_ p: CBPeripheral, didModifyServices invalidated: [CBService]) {
-        guard invalidated.contains(where: { $0.uuid == Self.service }) else { return }
+        guard !far, invalidated.contains(where: { $0.uuid == Self.service }) else { return }
         ctrl = nil
         link = .connecting
         p.discoverServices([Self.service])
