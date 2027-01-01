@@ -49,7 +49,7 @@ struct NovaView: View {
     @State private var picking: String?
 
     /// Số bit trong `hide` và tên ô; bit 8 là Cài đặt, luôn hiện.
-    private static let tiles = [(0, "Ứng dụng"), (9, "Máy ảnh"), (1, "Ảnh"), (2, "Video"), (3, "Nhạc"), (4, "Tệp"), (5, "Wi-Fi"), (6, "Khung ảnh"), (7, "iPhone")]
+    private static let tiles = [(0, "Ứng dụng"), (9, "Máy ảnh"), (1, "Ảnh"), (2, "Video"), (3, "Nhạc"), (4, "Tệp"), (5, "Wi-Fi"), (6, "Khung ảnh"), (7, "iPhone"), (10, "Nhà")]
     /// Trang chỉ có từ Nova OS 0.5.
     private static let newPages = [("camera", "Máy ảnh", "camera"), ("clock", "Đồng hồ", "timer"), ("calc", "Máy tính", "plusminus"),
                                    ("draw", "Vẽ", "paintbrush"), ("game", "2048", "gamecontroller")]
@@ -77,6 +77,7 @@ struct NovaView: View {
                     }
                     .tabItem { Label("Giao diện", systemImage: "paintpalette") }.tag(2)
                     page("Thêm", s) {
+                        NovaHouse(ble: ble, s: s)
                         openPage(s)
                         sendNote
                         about(s)
@@ -338,7 +339,7 @@ struct NovaView: View {
     private func homeTiles(_ s: NovaState) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Ô trên màn hình chính").font(.headline).foregroundColor(Nova.text)
-            ForEach(Self.tiles.filter { $0.0 != 9 || s.cam?.ok == true }, id: \.0) { i, name in
+            ForEach(Self.tiles.filter { ($0.0 != 9 || s.cam?.ok == true) && ($0.0 != 10 || s.house != nil) }, id: \.0) { i, name in
                 toggle(name, s.hide >> i & 1 == 0) { on in
                     let hide = on ? s.hide & ~(1 << i) : s.hide | 1 << i
                     ble.state?.hide = hide
@@ -353,7 +354,7 @@ struct NovaView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Mở trang trên máy").font(.headline).foregroundColor(Nova.text)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                ForEach(Self.pages + (s.cam == nil ? [] : Self.newPages.filter { $0.0 != "camera" || s.cam?.ok == true }), id: \.0) { p in
+                ForEach(Self.pages + (s.cam == nil ? [] : Self.newPages.filter { $0.0 != "camera" || s.cam?.ok == true }) + (s.house == nil ? [] : [("house", "Nhà", "house.and.flag")]), id: \.0) { p in
                     Button { ble.send(["t": "page", "p": p.0]) } label: {
                         VStack(spacing: 6) {
                             Image(systemName: p.2).font(.title3).foregroundColor(s.page == p.0 ? Nova.onAccent : Nova.accent)
@@ -386,6 +387,91 @@ struct NovaView: View {
             }
         }
         .novaCard()
+    }
+}
+
+/// Đăng nhập máy chủ nhà cho máy. Tên và mật khẩu gửi qua Bluetooth đã mã hóa, app không lưu lại.
+private struct NovaHouse: View {
+    @ObservedObject var ble: NovaBLE
+    var s: NovaState
+    @State private var url = ""
+    @State private var name = ""
+    @State private var pass = ""
+    @State private var code = ""
+    @State private var show = false
+
+    private var ready: Bool {
+        !trim(url).isEmpty && !trim(name).isEmpty && !pass.isEmpty && s.house?.st != 1
+    }
+    private func trim(_ t: String) -> String { t.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Máy chủ nhà").font(.headline).foregroundColor(Nova.text)
+            if let h = s.house {
+                if h.st == 2 {
+                    Text("Máy đã đăng nhập bằng tài khoản \(h.u). Mở ô Nhà trên màn để điều khiển.").foregroundColor(Nova.dim)
+                    if !h.err.isEmpty { Text(h.err).font(.subheadline.weight(.semibold)).foregroundColor(Nova.text) }
+                    HStack {
+                        Button("Mở trang Nhà") { ble.send(["t": "page", "p": "house"]) }.frame(minHeight: 44)
+                        Spacer()
+                        Button("Đăng xuất") { ble.send(["t": "house", "a": "logout"]) }.frame(minHeight: 44)
+                    }
+                } else { form(h) }
+            } else {
+                Text("Máy đang chạy Nova OS \(s.v). Mục này cần từ bản 0.6 trở lên.").foregroundColor(Nova.dim)
+            }
+        }
+        .novaCard()
+        .onAppear {
+            if url.isEmpty { url = s.house?.url ?? "" }
+            if name.isEmpty { name = s.house?.u ?? "" }
+        }
+        .onChange(of: s.house?.st) { st in
+            if st == 2 { pass = ""; code = ""; show = false }
+        }
+    }
+
+    @ViewBuilder private func form(_ h: NovaState.House) -> some View {
+        Text("Dùng đúng tên ở app SmartWatch, tab Nhà, Cài đặt. Tên có dấu thì gõ đủ dấu.").font(.subheadline).foregroundColor(Nova.dim)
+        if let n = s.net, n.st != 3 {
+            Text("Máy chưa nối Wi-Fi. Mở ô Wi-Fi trên màn của máy để nối trước.").font(.subheadline.weight(.semibold)).foregroundColor(Nova.text)
+        }
+        box { TextField("Địa chỉ máy chủ", text: $url).keyboardType(.URL).textContentType(.URL) }
+        box { TextField("Tên đăng nhập", text: $name).textContentType(.username) }
+        box {
+            HStack {
+                Group {
+                    if show { TextField("Mật khẩu", text: $pass) } else { SecureField("Mật khẩu", text: $pass).textContentType(.password) }
+                }
+                Button { show.toggle() } label: {
+                    Image(systemName: show ? "eye.slash" : "eye").foregroundColor(Nova.accent).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(show ? "Ẩn mật khẩu" : "Hiện mật khẩu")
+            }
+        }
+        if h.code { box { TextField("Mã 6 số", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode) } }
+        if h.st == 1 {
+            HStack(spacing: 10) { ProgressView(); Text("Đang đăng nhập…").foregroundColor(Nova.dim) }.frame(minHeight: 50)
+        } else {
+            if !h.err.isEmpty { Text(h.err).font(.subheadline.weight(.semibold)).foregroundColor(Nova.text) }
+            NovaButton("Đăng nhập", symbol: "house") {
+                ble.send(["t": "house", "a": "login", "url": trim(url), "name": trim(name).precomposedStringWithCanonicalMapping,
+                          "pass": pass, "code": trim(code)])
+            }
+            .disabled(!ready)
+            .opacity(ready ? 1 : 0.5)
+        }
+    }
+
+    private func box<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .autocapitalization(.none)
+            .disableAutocorrection(true)
+            .foregroundColor(Nova.text)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 48)
+            .background(Nova.soft, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

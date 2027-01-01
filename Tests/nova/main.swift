@@ -23,6 +23,10 @@ check(s.cam == nil, "bản cũ không có máy ảnh")
 let newer = json.replacingOccurrences(of: #""th":"Đêm""#, with: #""cam":{"ok":true,"st":2,"c":2,"n":"anh-0001.jpg","err":""},"th":"Đêm""#)
 let s5 = try JSONDecoder().decode(NovaState.self, from: Data(newer.utf8))
 check(s5.cam?.c == 2 && s5.cam?.n == "anh-0001.jpg", "đọc máy ảnh")
+check(s5.house == nil, "bản 0.5 không có máy chủ nhà")
+let home = newer.replacingOccurrences(of: #""th":"Đêm""#, with: #""net":{"on":true,"st":3,"id":"Nhà","ip":"192.168.1.8","scan":false,"err":"","aps":[["Nhà",3]]},"house":{"st":0,"url":"https://a.b","u":"Tuấn","code":true,"err":"Sai"},"th":"Đêm""#)
+let s6 = try JSONDecoder().decode(NovaState.self, from: Data(home.utf8))
+check(s6.house?.u == "Tuấn" && s6.house?.code == true && s6.net?.st == 3, "đọc máy chủ nhà")
 let picture = Data((0..<10_000).map { UInt8($0 % 251) })
 var file = NovaFile(name: "a.jpg", size: picture.count), pos = 0, finished = false
 while pos < picture.count {

@@ -23,6 +23,12 @@ struct NovaState: Decodable, Equatable {
     /// Nova OS 0.5 trở lên. st: 0 tắt, 1 đang mở, 2 sẵn sàng, 3 đang chụp, 4 lỗi; c: số ảnh đã chụp; n: ảnh mới nhất.
     struct Camera: Decodable, Equatable { var ok: Bool; var st: Int; var c: Int; var n: String; var err: String }
     var cam: Camera?
+    /// Nova OS 0.6 trở lên, máy chủ nhà. st: 0 chưa đăng nhập, 1 đang đăng nhập, 2 đã đăng nhập; code: cần mã 6 số.
+    struct House: Decodable, Equatable { var st: Int; var url: String; var u: String; var code: Bool; var err: String }
+    var house: House?
+    /// Wi-Fi của máy. st: 3 là đã nối.
+    struct Net: Decodable, Equatable { var on: Bool; var st: Int; var id: String }
+    var net: Net?
     var th: String
     /// [tên, màu nền, màu nhấn]
     var ths: [[String]]
@@ -123,7 +129,7 @@ final class NovaBLE: NSObject, ObservableObject {
     }
 
     func send(_ object: [String: Any]) {
-        guard let p = peripheral, let c = ctrl, let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        guard let p = peripheral, let c = ctrl, let data = try? JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes) else { return }
         guard data.count <= 512 else { message = "Nội dung quá dài."; return }
         p.writeValue(data, for: c, type: .withResponse)
     }
@@ -264,9 +270,11 @@ final class NovaBLE: NSObject, ObservableObject {
         name = "NovaOS-3F2A"
         link = .ready
         files = ["photos": ["ban-ngay.jpg", "binh-minh.jpg"], "music": ["Bài hát mẫu 1.mp3", "Bài hát mẫu 2.mp3"]]
-        state = NovaState(v: "0.5.0", bright: 80, vol: 55, bat: 84, sd: 2, wifi: false, notify: true, frame: false, screen: true,
+        state = NovaState(v: "0.6.0", bright: 80, vol: 55, bat: 84, sd: 2, wifi: false, notify: true, frame: false, screen: true,
                           hide: 64, wall: "ban-ngay.jpg", page: "home", m: .init(on: true, p: true, n: "Bài hát mẫu 1.mp3", pc: 34),
-                          ph: .init(link: 3, media: true, p: false, n: "Bài hát trên iPhone", by: "Ca sĩ mẫu"), cam: .init(ok: true, st: 2, c: 1, n: "anh-20261231-201500.jpg", err: ""), th: "Đêm",
+                          ph: .init(link: 3, media: true, p: false, n: "Bài hát trên iPhone", by: "Ca sĩ mẫu"), cam: .init(ok: true, st: 2, c: 1, n: "anh-20261231-201500.jpg", err: ""),
+                          house: .init(st: 0, url: "https://nha.example", u: "", code: false, err: "Tên hoặc mật khẩu không đúng."),
+                          net: .init(on: true, st: 3, id: "Wi-Fi nhà"), th: "Đêm",
                           ths: [["Đêm", "0E1318", "3ECF9B"], ["Hổ phách", "17110B", "F5A524"], ["Biển", "0A1424", "5AA9FF"],
                                 ["Sáng", "F1F4F3", "0C7F58"], ["Hoa đào", "1A1015", "FF8FB1"], ["Hoàng hôn", "171126", "FF9E64"]])
     }
