@@ -11,6 +11,7 @@ import unittest
 
 import camera
 import camera_gia_lap
+import dat_mat_khau
 import esp
 import man_hinh
 import nova
@@ -753,6 +754,31 @@ class NovaTest(unittest.TestCase):
         self.app.run("UPDATE users SET disabled=1 WHERE id=?", self.an.uid)
         self.who["chu"].call(self.url, {"t": "get"})
         self.assertEqual(wait()[0], 401, "khoa tai khoan la bo mat quyen ngay")
+
+
+class ResetTest(unittest.TestCase):
+    def test_reset_owner_password(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.db")
+            app = server.App(path)
+            app.run("INSERT INTO users(name,role,pw,totp) VALUES('Tuấn','owner',?,'x')", server.hash_password("mat khau cu 1"))
+            with mock.patch("builtins.input", return_value="1"), mock.patch("getpass.getpass", return_value="mat khau moi 1"), mock.patch("builtins.print") as out:
+                self.assertTrue(dat_mat_khau.main(path))
+            self.assertIn("Tuấn", str(out.mock_calls))
+            web = server.make_server(app, "127.0.0.1", 0)
+            threading.Thread(target=web.serve_forever, daemon=True).start()
+            c = Client(web.server_address[1])
+            self.assertEqual(c.call("/api/login", {"name": "Tuấn", "password": "mat khau cu 1"})[0], 401)
+            self.assertEqual(c.call("/api/login", {"name": "Tuấn", "password": "mat khau moi 1"})[0], 200)
+            for pw, again in (("ngan", "ngan"), ("mat khau moi 1", "khac hoan toan")):
+                with mock.patch("builtins.input", return_value="1"), mock.patch("getpass.getpass", side_effect=[pw, again]), mock.patch("builtins.print"):
+                    self.assertRaises(SystemExit, dat_mat_khau.main, path)
+            web.shutdown()
+            web.server_close()
+            app.sim.shutdown()
+            app.sim.server_close()
+            app.db.close()
 
 
 if __name__ == "__main__":

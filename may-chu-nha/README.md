@@ -11,6 +11,8 @@ Máy chủ nhỏ đứng giữa app iPhone (tab **Nhà**) và các camera ESP32-
 ## Chạy trên Raspberry Pi
 Chép thư mục này sang Pi rồi chạy `sh cai-raspberry-pi.sh`. Máy chủ sẽ tự chạy lại mỗi khi Pi khởi động. Xem lại mã cài đặt: `journalctl -u nha -o cat`.
 
+Quên tên hoặc mật khẩu: chạy `sh dat-mat-khau.sh` trên Pi để xem tên tài khoản và đặt mật khẩu mới.
+
 ## Xem từ mạng khác (4G, WiFi nơi khác)
 **Không mở cổng router tới máy chủ hay camera.** Tạo tài khoản chủ nhà trước, rồi chạy `sh mo-tu-xa.sh` trên Pi. Lệnh này cài Tailscale và bật Funnel: app vào nhà qua một địa chỉ HTTPS dạng `https://ten-may.ten-mang.ts.net`, iPhone không phải cài thêm gì. Ai biết địa chỉ cũng thấy được trang đăng nhập, nên hãy đặt mật khẩu dài và bật mã 6 số. Tắt: `sudo tailscale funnel reset`.
 
