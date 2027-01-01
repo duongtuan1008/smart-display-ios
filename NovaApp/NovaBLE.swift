@@ -100,10 +100,14 @@ final class NovaBLE: NSObject, ObservableObject {
     private var file: NovaFile?
     private var shotsBefore = 0
     private var job = 0
+    /// Số lần nối rồi rớt ngay liên tiếp: iPhone đang dùng khóa ghép đã hỏng.
+    private var drops = 0
+    private var linkedAt = Date.distantPast
 
     /// Chỉ xin quyền Bluetooth khi người dùng mở trang này.
     func open() {
         stopped = false
+        drops = 0
         guard let c = central else {
             central = CBCentralManager(delegate: self, queue: .main)
             return
@@ -222,6 +226,7 @@ final class NovaBLE: NSObject, ObservableObject {
             }
             if s != state { state = s }
             link = .ready
+            drops = 0
             if shooting, let cam = s.cam {
                 if cam.c != shotsBefore {
                     shooting = false
@@ -288,12 +293,18 @@ extension NovaBLE: CBCentralManagerDelegate {
     func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {
         UserDefaults.standard.set(p.identifier.uuidString, forKey: Self.lastKey)
         packets = NovaPackets()
+        linkedAt = Date()
         p.discoverServices([Self.service])
     }
 
     func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
         peripheral = nil
         link = .idle
+        if (error as? CBError)?.code == .peerRemovedPairingInformation {
+            UserDefaults.standard.removeObject(forKey: Self.lastKey)
+            message = "iPhone còn nhớ lần ghép cũ. Vào Cài đặt > Bluetooth, bấm chữ i cạnh \(p.name ?? "NovaOS"), chọn Quên thiết bị này, rồi quay lại bấm Tìm máy."
+            return
+        }
         message = "Không nối được với Nova OS. Hãy thử lại khi đứng gần máy."
     }
 
@@ -304,7 +315,17 @@ extension NovaBLE: CBCentralManagerDelegate {
         shooting = false
         cancelPull()
         link = c.state == .poweredOn ? .idle : .off
-        if !stopped, link == .idle { connect(p, c) }
+        guard !stopped, link == .idle else { return }
+        drops = Date().timeIntervalSince(linkedAt) < 5 ? drops + 1 : 0
+        let removed = (error as? CBError)?.code == .peerRemovedPairingInformation
+        if removed || drops >= 5 {
+            // Nối lại mãi bằng khóa cũ chỉ làm máy bận, người khác cũng không ghép được.
+            stopped = true
+            UserDefaults.standard.removeObject(forKey: Self.lastKey)
+            message = "Lần ghép cũ với \(name) không còn dùng được. Vào Cài đặt > Bluetooth của iPhone, bấm chữ i cạnh \(name), chọn Quên thiết bị này, rồi quay lại bấm Tìm máy."
+            return
+        }
+        connect(p, c)
     }
 }
 

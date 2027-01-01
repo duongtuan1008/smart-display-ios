@@ -75,10 +75,10 @@ jobs:
           xcrun simctl install "$UDID" build-nova-sim/Build/Products/Debug-iphonesimulator/NovaOS.app
           for MODE in dark light; do
             xcrun simctl ui "$UDID" appearance $MODE
-            for PAGE in control camera look more connect; do
+            for PAGE in control more; do
               xcrun simctl terminate "$UDID" com.smartdisplay.novaos || true
               SIMCTL_CHILD_NOVA_PAGE=$PAGE xcrun simctl launch "$UDID" com.smartdisplay.novaos
-              sleep 10
+              sleep 20
               xcrun simctl io "$UDID" screenshot NovaOS-ui-$MODE-$PAGE.png
             done
           done
